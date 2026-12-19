@@ -825,13 +825,9 @@ void SystemStatusView::set_title_image_enabled(bool new_value) {
 }
 
 void SystemStatusView::set_title(const std::string new_value) {
-    if (new_value.empty()) {
-        title.set(default_title);
-    } else {
-        // Limit length of title string to prevent partial characters if too many StatusView icons
-        size_t max_len = (status_icons.parent_rect().left() - title.parent_rect().left()) / 8;
-        title.set(truncate(new_value, max_len));
-    }
+    // Retain up to one full title. The tray or TX badge can change width
+    // without a navigation event, so choose the visible cells at paint time.
+    title.set(std::string_view{new_value}.substr(0, 14));
 }
 
 void SystemStatusView::paint(Painter& painter) {
@@ -859,6 +855,18 @@ void SystemStatusView::paint(Painter& painter) {
 
     // The bottom row belongs to title_rule.
     painter.fill_rectangle({r.left(), r.top(), r.width(), r.height() - 1}, surface);
+
+    // Reinforce the colour warning with a readable badge. Keep icon hit
+    // targets unchanged and clip the title to a whole number of glyphs.
+    int left = 20;
+    const int end = status_icons.parent_rect().left();
+    if (tx_shown && button_title.parent() == nullptr && end >= left + 24) {
+        painter.draw_string({r.left() + left, r.top()}, style().font, Color::black(), chrome.alert, "TX");
+        left += 24;
+    }
+    const int width = std::clamp(end - left, 0, 14 * 8) & ~7;
+    if (title.parent_rect().left() != left || title.parent_rect().width() != width)
+        title.set_parent_rect({left, 0, width, 16});
 }
 
 void SystemStatusView::on_converter() {

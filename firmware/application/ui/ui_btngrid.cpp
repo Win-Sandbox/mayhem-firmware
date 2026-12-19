@@ -37,11 +37,11 @@ BtnGridView::BtnGridView(
     Rect new_parent_rect,
     bool keep_highlight)
     : keep_highlight{keep_highlight} {
-    set_parent_rect(new_parent_rect);
-    set_focusable(true);
     if (screen_height == 480) {
         button_h = 64;
     }
+    set_parent_rect(new_parent_rect);
+    set_focusable(true);
     button_pgup.set_focusable(false);
     button_pgup.on_select = [this](Button&) {
         page_up();
@@ -63,7 +63,7 @@ BtnGridView::~BtnGridView() {
 }
 
 void BtnGridView::set_max_rows(int rows) {
-    rows_ = rows;
+    rows_ = std::max(1, rows);
 }
 
 int BtnGridView::rows() {
@@ -73,66 +73,66 @@ int BtnGridView::rows() {
 void BtnGridView::set_parent_rect(const Rect new_parent_rect) {
     View::set_parent_rect(new_parent_rect);
 
-    int space_available = parent_rect().size().height() - 16;  // leave space for arrows
-    displayed_max = (parent_rect().size().height() / button_h);
+    const int height = new_parent_rect.height();
+    const int width = new_parent_rect.width();
+    const int footer_height = show_arrows ? 16 : 0;
+    const int space_available = std::max(0, height - footer_height);
+    button_w = width / rows_;
+    displayed_max = button_w > 0 && button_h > 0 ? (space_available / button_h) * rows_ : 0;
 
-    button_pgup.set_parent_rect({0, (Coord)(space_available), screen_width / 2, 16});
-    button_pgdown.set_parent_rect({screen_width / 2, (Coord)(space_available), screen_width / 2, 16});
+    button_pgup.set_parent_rect({0, space_available, width / 2, footer_height});
+    button_pgdown.set_parent_rect({width / 2, space_available, width - width / 2, footer_height});
 
-    displayed_max *= rows_;
-
-    // Delete any existing buttons.
-    if (!menu_item_views.empty()) {
-        for (auto& item : menu_item_views)
-            remove_child(item.get());
-
-        menu_item_views.clear();
+    // Retain existing widgets when the geometry changes.
+    while (menu_item_views.size() > displayed_max) {
+        auto* item = menu_item_views.back().get();
+        if (item->drawn() && item->has_focus()) item->blur();
+        remove_child(item);
+        menu_item_views.pop_back();
     }
-
-    button_w = screen_width / rows_;
-    for (size_t c = 0; c < displayed_max; c++) {
+    while (menu_item_views.size() < displayed_max) {
         auto item = std::make_unique<NewButton>();
         add_child(item.get());
         item->set_vertical_center(true);
-        item->set_parent_rect({(int)(c % rows_) * button_w,
-                               (int)(c / rows_) * button_h,
-                               button_w, button_h});
         menu_item_views.push_back(std::move(item));
     }
-    update_items();
+    for (size_t c = 0; c < displayed_max; ++c) {
+        menu_item_views[c]->set_parent_rect({(int)(c % rows_) * button_w,
+                                             (int)(c / rows_) * button_h,
+                                             button_w, button_h});
+    }
+
+    // A hidden menu retains its last selection until it is repopulated.
+    if (!menu_items.empty() && displayed_max) {
+        offset -= offset % rows_;
+        set_highlighted(highlighted_item, true);
+    } else {
+        update_items();
+        show_hide_arrows();
+    }
 }
 
 void BtnGridView::set_arrow_up_enabled(bool enabled) {
-    if (!show_arrows)
-        return;
+    enabled = show_arrows && enabled;
+    if (arrow_up_enabled != enabled) set_dirty();
+    arrow_up_enabled = enabled;
+    button_pgup.hidden(!enabled);
     if (enabled) {
-        if (!arrow_up_enabled) {
-            arrow_up_enabled = true;
-            button_pgup.set_text("< PREV");
-        }
-    } else if (!enabled) {
-        if (arrow_up_enabled) {
-            arrow_up_enabled = false;
-            button_pgup.set_text("      ");
-        }
+        const char* label = offset ? "< PREV" : "< FIRST";
+        if (button_pgup.text() != label) button_pgup.set_text(label);
     }
-};
+}
 
 void BtnGridView::set_arrow_down_enabled(bool enabled) {
-    if (!show_arrows)
-        return;
+    enabled = show_arrows && enabled;
+    if (arrow_down_enabled != enabled) set_dirty();
+    arrow_down_enabled = enabled;
+    button_pgdown.hidden(!enabled);
     if (enabled) {
-        if (!arrow_down_enabled) {
-            arrow_down_enabled = true;
-            button_pgdown.set_text("NEXT >");
-        }
-    } else if (!enabled) {
-        if (arrow_down_enabled) {
-            arrow_down_enabled = false;
-            button_pgdown.set_text("      ");
-        }
+        const char* label = offset + displayed_max < menu_items.size() ? "NEXT >" : "LAST >";
+        if (button_pgdown.text() != label) button_pgdown.set_text(label);
     }
-};
+}
 
 void BtnGridView::clear() {
     // clear vector, not using swap since it's causing capture to glitch/fault
@@ -182,23 +182,9 @@ void BtnGridView::insert_item(const GridItem& new_item, size_t position, bool in
 }
 
 void BtnGridView::show_hide_arrows() {
-    // if there are no menu items, disable both arrows and avoid size-1 underflow
-    if (menu_items.empty()) {
-        set_arrow_up_enabled(false);
-        set_arrow_down_enabled(false);
-        return;
-    }
-
-    if (highlighted_item == 0) {
-        set_arrow_up_enabled(false);
-    } else {
-        set_arrow_up_enabled(true);
-    }
-    if (highlighted_item == (menu_items.size() - 1)) {
-        set_arrow_down_enabled(false);
-    } else {
-        set_arrow_down_enabled(true);
-    }
+    const bool has_pages = show_arrows && displayed_max && menu_items.size() > displayed_max;
+    set_arrow_up_enabled(has_pages && highlighted_item > 0);
+    set_arrow_down_enabled(has_pages && highlighted_item + 1 < menu_items.size());
 }
 
 void BtnGridView::reload_items() {
@@ -242,69 +228,53 @@ NewButton* BtnGridView::item_view(size_t index) const {
 }
 
 void BtnGridView::show_arrows_enabled(bool enabled) {
+    if (show_arrows == enabled) return;
     show_arrows = enabled;
-    if (!enabled) {
+    if (enabled) {
+        add_child(&button_pgup);
+        add_child(&button_pgdown);
+    } else {
+        set_arrow_up_enabled(false);
+        set_arrow_down_enabled(false);
         remove_child(&button_pgup);
         remove_child(&button_pgdown);
     }
+    set_parent_rect(parent_rect());
+}
+
+// Keep the same column assignment when the last visible row is incomplete.
+static size_t last_grid_offset(size_t count, size_t capacity, size_t columns) {
+    if (!capacity || count <= capacity) return 0;
+    return ((count - capacity - 1) / columns + 1) * columns;
 }
 
 bool BtnGridView::set_highlighted(int32_t new_value, bool force_update) {
-    int32_t item_count = (int32_t)menu_items.size();
+    const size_t item_count = menu_items.size();
 
-    // nothing to highlight when the list is empty
     if (item_count == 0) {
         highlighted_item = 0;
         offset = 0;
         show_hide_arrows();
-        if (force_update) {
-            update_items();
-        }
+        if (force_update) update_items();
         return false;
     }
-
-    if (new_value < 0)
+    if (new_value < 0 || !displayed_max)
         return false;
 
-    if (new_value >= item_count) {
-        new_value = item_count - 1;
+    highlighted_item = std::min(static_cast<size_t>(new_value), item_count - 1);
+    const size_t previous_offset = offset;
+
+    if (highlighted_item < offset) {
+        offset = (highlighted_item / rows_) * rows_;
+    } else if (highlighted_item - offset >= displayed_max) {
+        offset = (highlighted_item / rows_ + 1) * rows_ - displayed_max;
     }
+    offset = std::min(offset, last_grid_offset(item_count, displayed_max, rows_));
 
-    bool needs_update = false;
-
-    if (((uint32_t)new_value > offset) && ((new_value - offset) >= displayed_max)) {
-        // Shift BtnGridView up
-        highlighted_item = new_value;
-        // rounding up new offset to next multiple of rows
-        offset = new_value - displayed_max + rows_;
-        offset -= (offset % rows_);
-        needs_update = true;
-        // refresh whole screen (display flickers) only if scrolling last row up and a blank button is needed at the bottom
-        if ((new_value + rows_ >= item_count) && (item_count % rows_) != 0)
-            set_dirty();
-    } else if ((uint32_t)new_value < offset) {
-        // Shift BtnGridView down
-        highlighted_item = new_value;
-        offset = (new_value / rows_) * rows_;
-        needs_update = true;
-        // no need to set_dirty() here since all buttons have been repainted
-    } else {
-        // Just update highlight
-        highlighted_item = new_value;
-    }
-
-    // Normalize offset to show maximum items when count decreased
-    if (item_count > 0 && offset + displayed_max > static_cast<size_t>(item_count)) {
-        if (static_cast<size_t>(item_count) >= displayed_max) {
-            offset = item_count - displayed_max;
-        } else {
-            offset = 0;
-        }
-        needs_update = true;
-    }
-
-    if (needs_update || force_update) {
+    if (offset != previous_offset || force_update) {
         update_items();
+        // Hidden empty cells on the final row no longer paint their backgrounds.
+        if (offset + displayed_max > item_count) set_dirty();
     }
 
     if (drawn()) {
@@ -314,7 +284,6 @@ bool BtnGridView::set_highlighted(int32_t new_value, bool force_update) {
     }
 
     show_hide_arrows();
-
     return true;
 }
 
@@ -384,7 +353,8 @@ bool BtnGridView::on_key(const KeyEvent key) {
 }
 
 bool BtnGridView::on_encoder(const EncoderEvent event) {
-    return set_highlighted(highlighted_item + event);
+    const auto index = static_cast<int64_t>(highlighted_item) + event;
+    return set_highlighted(std::clamp<int64_t>(index, 0, INT32_MAX));
 }
 
 /* BlackList ******************************************************/
@@ -420,79 +390,33 @@ bool BtnGridView::blacklisted_app(GridItem new_item) {
 }
 
 void BtnGridView::page_up() {
-    if (arrow_up_enabled) {
-        size_t item_count = menu_items.size();
-        if (item_count == 0)
-            return;
+    if (!arrow_up_enabled || menu_items.empty() || !displayed_max) return;
 
-        size_t new_offset;
-        if (offset > displayed_max) {
-            new_offset = offset - displayed_max;
-        } else {
-            new_offset = 0;
-        }
-
-        // If we can't move further, just move highlight to start
-        if (new_offset == offset) {
-            set_highlighted(0);
-            return;
-        }
-
-        bool was_visible = (highlighted_item >= new_offset && highlighted_item < new_offset + displayed_max);
-
-        offset = new_offset;
-        update_items();
-
-        if (was_visible) {
-            if (drawn()) {
-                size_t idx = highlighted_item - offset;
-                if (idx < menu_item_views.size())
-                    item_view(idx)->focus();
-            }
-        } else {
-            // focus last item on the new page (clamp to last item overall)
-            size_t last_on_page = std::min(new_offset + displayed_max, item_count) - 1;
-            set_highlighted((int)last_on_page);
-        }
+    const size_t new_offset = offset > displayed_max ? offset - displayed_max : 0;
+    if (new_offset == offset) {
+        set_highlighted(0);
+        return;
     }
+
+    offset = new_offset;
+    const size_t last_on_page = std::min(offset + displayed_max, menu_items.size()) - 1;
+    set_highlighted(std::min(highlighted_item, last_on_page), true);
+    set_dirty();
 }
 
 void BtnGridView::page_down() {
-    if (arrow_down_enabled) {
-        size_t item_count = menu_items.size();
-        if (item_count == 0)
-            return;
+    if (!arrow_down_enabled || menu_items.empty() || !displayed_max) return;
 
-        size_t max_offset;
-        if (item_count > displayed_max) {
-            max_offset = item_count - displayed_max;
-        } else {
-            max_offset = 0;
-        }
-        size_t new_offset = std::min(offset + displayed_max, max_offset);
-
-        // If we can't move further, just move highlight to last
-        if (new_offset == offset) {
-            set_highlighted((int)(item_count - 1));
-            return;
-        }
-
-        bool was_visible = (highlighted_item >= new_offset && highlighted_item < new_offset + displayed_max);
-
-        offset = new_offset;
-        update_items();
-
-        if (was_visible) {
-            if (drawn()) {
-                size_t idx = highlighted_item - offset;
-                if (idx < menu_item_views.size())
-                    item_view(idx)->focus();
-            }
-        } else {
-            // focus first item on the new page
-            set_highlighted((int)new_offset);
-        }
+    const size_t new_offset = std::min(offset + displayed_max,
+                                       last_grid_offset(menu_items.size(), displayed_max, rows_));
+    if (new_offset == offset) {
+        set_highlighted(static_cast<int32_t>(menu_items.size() - 1));
+        return;
     }
+
+    offset = new_offset;
+    set_highlighted(std::max(highlighted_item, offset), true);
+    set_dirty();
 }
 
 } /* namespace ui */

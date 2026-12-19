@@ -27,9 +27,8 @@ using namespace portapack;
 
 #include "baseband_api.hpp"
 
-#include "string_format.hpp"
-
-#include <cmath>
+#include <algorithm>
+#include <string_view>
 #include <array>
 
 namespace ui {
@@ -81,8 +80,9 @@ void FrequencyScale::on_show() {
 }
 
 void FrequencyScale::set_spectrum_sampling_rate(const int new_sampling_rate) {
-    if ((spectrum_sampling_rate != new_sampling_rate)) {
-        spectrum_sampling_rate = new_sampling_rate;
+    const int rate = std::max(new_sampling_rate, 0);
+    if (spectrum_sampling_rate != rate) {
+        spectrum_sampling_rate = rate;
         set_dirty();
     }
 }
@@ -136,13 +136,12 @@ void FrequencyScale::paint(Painter& painter) {
     draw_filter_ranges(painter, r);
     draw_frequency_ticks(painter, r);
 
-    if (!live_tuning) {
-        const Rect r_cursor{
-            (screen_width / 2 - 2) + cursor_position, r.bottom() - filter_band_height,
-            5, filter_band_height};
-        painter.fill_rectangle(
-            r_cursor,
-            Theme::chrome().accent);
+    if (!live_tuning && r.height() >= filter_band_height) {
+        const int center = r.left() + r.width() / 2 + cursor_position;
+        const int left = std::max<int>(r.left(), center - 2);
+        const int right = std::min<int>(r.right(), center + 3);
+        if (left < right)
+            painter.fill_rectangle({left, r.bottom() - filter_band_height, right - left, filter_band_height}, Theme::chrome().accent);
     }
 }
 
@@ -155,6 +154,50 @@ void FrequencyScale::clear_background(Painter& painter, const Rect r) {
     painter.fill_rectangle(r, Theme::getInstance()->bg_darkest->background);
 }
 
+namespace {
+
+// One FFT bin per LCD column, with DC at the centre. The regular path fits
+// in 32 bits. Keep the wider product for high rates or off-screen filters.
+int bin_position(int hz, int bins, int rate) {
+    if (hz >= -INT32_MAX / 256 && hz <= INT32_MAX / 256 && bins == 256)
+        return hz * bins / rate;
+    const int64_t position = static_cast<int64_t>(hz) * bins / rate;
+    return static_cast<int>(std::clamp<int64_t>(position, -32767, 32767));
+}
+
+struct ScaleTick {
+    int pixels;
+    size_t length;
+};
+
+// ceil(rate / 4) rounded up to one significant digit. Only one pair of
+// non-central ticks can lie strictly inside the Nyquist interval.
+ScaleTick scale_tick(int rate, int bins, char* label) {
+    if (rate <= 0) return {};
+    int magnitude = 1;
+    int power = 0;
+    while (rate / 4 >= 10 * magnitude) {
+        magnitude *= 10;
+        ++power;
+    }
+    const int digit = 1 + (rate - 1) / (4 * magnitude);
+    const int hz = digit * magnitude;
+    if (hz >= rate / 2) return {};
+
+    size_t length = 0;
+    if (label) {
+        if (digit == 10) label[length++] = '1';
+        label[length++] = digit == 10 ? '0' : static_cast<char>('0' + digit);
+        const int zeros = power >= 6 ? power - 6 : power >= 3 ? power - 3
+                                                              : power;
+        for (int i = 0; i < zeros; ++i) label[length++] = '0';
+        if (power >= 3) label[length++] = power >= 6 ? 'M' : 'k';
+    }
+    return {bin_position(hz, bins, rate), length};
+}
+
+}  // namespace
+
 void FrequencyScale::draw_frequency_ticks(Painter& painter, const Rect r) {
     const auto x_center = r.width() / 2;
     const Color tick_color = Theme::chrome().border;
@@ -163,72 +206,36 @@ void FrequencyScale::draw_frequency_ticks(Painter& painter, const Rect r) {
     const Rect tick{r.left() + x_center, r.top(), 1, r.height()};
     painter.fill_rectangle(tick, tick_color);
 
-    constexpr int tick_count_max = 4;
-    float rough_tick_interval = float(spectrum_sampling_rate) / tick_count_max;
-    int magnitude = 1;
-    int magnitude_n = 0;
-    while (rough_tick_interval >= 10.0f) {
-        rough_tick_interval /= 10;
-        magnitude *= 10;
-        magnitude_n += 1;
-    }
-    const int tick_interval = std::ceil(rough_tick_interval);
+    char label[5];
+    const auto tick_info = scale_tick(spectrum_sampling_rate, spectrum_bins, label);
+    if (!tick_info.pixels) return;
 
-    auto tick_offset = tick_interval;
-    while ((tick_offset * magnitude) < spectrum_sampling_rate / 2) {
-        const Dim pixel_offset = tick_offset * magnitude * spectrum_bins / spectrum_sampling_rate;
-
-        const std::string zero_pad =
-            ((magnitude_n % 3) == 0) ? "" : ((magnitude_n % 3) == 1) ? "0"
-                                                                     : "00";
-        const std::string unit =
-            (magnitude_n >= 6) ? "M" : (magnitude_n >= 3) ? "k"
-                                                          : "";
-        const std::string label = to_string_dec_uint(tick_offset) + zero_pad + unit;
-        const auto label_width = style().font.size_of(label).width();
-
-        const Coord offset_low = r.left() + x_center - pixel_offset;
-        const Rect tick_low{offset_low, r.top(), 1, r.height()};
-        painter.fill_rectangle(tick_low, tick_color);
-        painter.draw_string({offset_low + 2, r.top()}, label_style, label);
-
-        const Coord offset_high = r.left() + x_center + pixel_offset;
-        const Rect tick_high{offset_high, r.top(), 1, r.height()};
-        painter.fill_rectangle(tick_high, tick_color);
-        painter.draw_string({offset_high - 2 - label_width, r.top()}, label_style, label);
-
-        tick_offset += tick_interval;
+    const int low = tick.left() - tick_info.pixels;
+    const int high = tick.left() + tick_info.pixels;
+    const int width = tick_info.length * label_style.font.char_width();
+    const std::string_view text{label, tick_info.length};
+    if (low >= r.left() && high < r.right()) {
+        painter.fill_rectangle({low, r.top(), 1, r.height()}, tick_color);
+        painter.fill_rectangle({high, r.top(), 1, r.height()}, tick_color);
+        if (width + 2 < tick_info.pixels) {
+            painter.draw_string({low + 2, r.top()}, label_style, text);
+            painter.draw_string({high - 2 - width, r.top()}, label_style, text);
+        }
     }
 }
 
 void FrequencyScale::redraw_filter_cursor(const int old_offset) {
     const auto r = screen_rect();
-    const auto x_center = r.width() / 2;
-    const auto trans =
-        channel_filter_transition * spectrum_bins / spectrum_sampling_rate;
-
-    const auto cursor_left = [&](const int offset) {
-        return r.left() + x_center +
-               (offset + channel_filter_low_frequency) *
-                   spectrum_bins / spectrum_sampling_rate -
-               trans;
-    };
-    const auto cursor_right = [&](const int offset) {
-        return r.left() + x_center +
-               (offset + channel_filter_high_frequency) *
-                   spectrum_bins / spectrum_sampling_rate +
-               trans;
-    };
-
-    const auto dirty_left =
-        std::min(cursor_left(old_offset), cursor_left(channel_filter_offset)) - 1;
-    const auto dirty_right =
-        std::max(cursor_right(old_offset), cursor_right(channel_filter_offset)) + 1;
-    const Rect dirty{
-        dirty_left,
-        r.bottom() - filter_band_height,
-        dirty_right - dirty_left,
-        filter_band_height};
+    if (spectrum_sampling_rate <= 0 || r.height() < filter_band_height) return;
+    const auto bin = [&](int hz) { return bin_position(hz, spectrum_bins, spectrum_sampling_rate); };
+    const int center = r.left() + r.width() / 2;
+    const int before = bin(old_offset);
+    const int after = bin(channel_filter_offset);
+    const int trans = std::max(0, bin(channel_filter_transition));
+    const int left = std::max<int>(r.left(), center + std::min(before, after) + bin(channel_filter_low_frequency) - trans);
+    const int right = std::min<int>(r.right(), center + std::max(before, after) + bin(channel_filter_high_frequency) + trans);
+    if (left >= right) return;
+    const Rect dirty{left, r.bottom() - filter_band_height, right - left, filter_band_height};
 
     Painter painter;
     painter.fill_rectangle(dirty, Theme::getInstance()->bg_darkest->background);
@@ -251,51 +258,32 @@ void FrequencyScale::restore_tick_lines(
     const auto x_center = r.left() + r.width() / 2;
     draw_if_dirty(x_center);
 
-    constexpr int tick_count_max = 4;
-    float rough_tick_interval = float(spectrum_sampling_rate) / tick_count_max;
-    int magnitude = 1;
-    while (rough_tick_interval >= 10.0f) {
-        rough_tick_interval /= 10;
-        magnitude *= 10;
-    }
-
-    const int tick_interval = std::ceil(rough_tick_interval);
-    auto tick_offset = tick_interval;
-    while ((tick_offset * magnitude) < spectrum_sampling_rate / 2) {
-        const Dim pixel_offset =
-            tick_offset * magnitude * spectrum_bins / spectrum_sampling_rate;
-        draw_if_dirty(x_center - pixel_offset);
-        draw_if_dirty(x_center + pixel_offset);
-        tick_offset += tick_interval;
+    const auto pixels = scale_tick(spectrum_sampling_rate, spectrum_bins, nullptr).pixels;
+    if (pixels) {
+        draw_if_dirty(x_center - pixels);
+        draw_if_dirty(x_center + pixels);
     }
 }
 
 void FrequencyScale::draw_filter_ranges(Painter& painter, const Rect r) {
-    if (channel_filter_low_frequency != channel_filter_high_frequency) {
-        const auto x_center = r.width() / 2 +
-                              channel_filter_offset * spectrum_bins / spectrum_sampling_rate;
-
-        const auto x_low = x_center + channel_filter_low_frequency * spectrum_bins / spectrum_sampling_rate;
-        const auto x_high = x_center + channel_filter_high_frequency * spectrum_bins / spectrum_sampling_rate;
-
-        if (channel_filter_transition) {
-            const auto trans = channel_filter_transition * spectrum_bins / spectrum_sampling_rate;
-
-            const Rect r_all{
-                r.left() + x_low - trans, r.bottom() - filter_band_height,
-                x_high - x_low + trans * 2, filter_band_height};
-            painter.fill_rectangle(
-                r_all,
-                Theme::chrome().border);
-        }
-
-        const Rect r_pass{
-            r.left() + x_low, r.bottom() - filter_band_height,
-            x_high - x_low, filter_band_height};
-        painter.fill_rectangle(
-            r_pass,
-            Theme::chrome().ok);
+    if (channel_filter_low_frequency >= channel_filter_high_frequency || r.height() < filter_band_height) return;
+    const auto bin = [&](int hz) { return bin_position(hz, spectrum_bins, spectrum_sampling_rate); };
+    const int center = r.left() + r.width() / 2 + bin(channel_filter_offset);
+    const int low = center + bin(channel_filter_low_frequency);
+    const int high = center + bin(channel_filter_high_frequency);
+    const int trans = std::max(0, bin(channel_filter_transition));
+    const auto fill = [&](int left, int right, Color color) {
+        left = std::max<int>(r.left(), left);
+        right = std::min<int>(r.right(), right);
+        if (left < right)
+            painter.fill_rectangle({left, r.bottom() - filter_band_height, right - left, filter_band_height}, color);
+    };
+    const auto& chrome = Theme::chrome();
+    if (trans) {
+        fill(low - trans, low, chrome.border);
+        fill(high, high + trans, chrome.border);
     }
+    fill(low, high, chrome.ok);
 }
 
 void FrequencyScale::on_focus() {
@@ -312,12 +300,8 @@ bool FrequencyScale::on_encoder(const EncoderEvent delta) {
         return true;
     }
 
-    cursor_position += delta;
-
-    cursor_position = std::min<int32_t>(cursor_position, screen_width / 2 - 1);
-    cursor_position = std::max<int32_t>(cursor_position, -1 * screen_width / 2);
-
-    set_dirty();
+    const int64_t next = static_cast<int64_t>(cursor_position) + delta;
+    set_cursor_position(static_cast<int32_t>(std::clamp<int64_t>(next, -screen_width / 2, screen_width / 2 - 1)));
 
     return true;
 }
@@ -325,9 +309,10 @@ bool FrequencyScale::on_encoder(const EncoderEvent delta) {
 bool FrequencyScale::on_key(const KeyEvent key) {
     if (key == KeyEvent::Select) {
         if (on_select) {
-            on_select((cursor_position * spectrum_sampling_rate) / screen_width);
+            const int hz = static_cast<int64_t>(cursor_position) * spectrum_sampling_rate / spectrum_bins;
             cursor_position = 0;
             set_dirty();
+            if (!live_tuning) on_select(hz);
             return true;
         }
     }
@@ -336,9 +321,21 @@ bool FrequencyScale::on_key(const KeyEvent key) {
 }
 
 bool FrequencyScale::on_touch(const TouchEvent touch) {
-    if (touch.type == TouchEvent::Type::Start) {
-        if (on_select) {
-            on_select((touch.point.x() * spectrum_sampling_rate) / screen_width);
+    if (touch.type == TouchEvent::Type::Start && on_select && spectrum_sampling_rate > 0) {
+        const auto r = screen_rect();
+        const int x = touch.point.x() - r.left() - r.width() / 2;
+        const int64_t hz = static_cast<int64_t>(x) * spectrum_sampling_rate / spectrum_bins;
+        if (live_tuning) {
+            // Analog Audio consumes tuning steps, not Hz. The passband may
+            // already be displaced from the FFT centre by sliding tuning.
+            const auto step = receiver_model.frequency_step();
+            if (step > 0 && step <= INT32_MAX) {
+                const auto offset = hz - channel_filter_offset;
+                const auto steps = (offset + (offset < 0 ? -step / 2 : step / 2)) / step;
+                if (steps && steps >= INT32_MIN && steps <= INT32_MAX) on_select(static_cast<int32_t>(steps));
+            }
+        } else {
+            on_select(static_cast<int32_t>(hz));
         }
     }
     return true;
@@ -349,8 +346,6 @@ bool FrequencyScale::on_touch(const TouchEvent touch) {
 // preventing flicker from drawing. Would use more RAM however.
 
 void WaterfallWidget::on_show() {
-    clear();
-
     const auto screen_r = screen_rect();
     display.scroll_set_area(screen_r.top(), screen_r.bottom());
 
@@ -367,21 +362,16 @@ void WaterfallWidget::on_hide() {
 
 void WaterfallWidget::on_channel_spectrum(
     const ChannelSpectrum& spectrum) {
-    /* TODO: static_assert that message.spectrum.db.size() >= pixel_row.size() */
-    std::vector<Color> pixel_row(screen_width);
-    for (size_t i = 0; i < screen_width / 2; i++) {
-        const auto pixel_color = gradient.lut[spectrum.db[256 - screen_width / 2 + i]];
-        pixel_row[i] = pixel_color;
-    }
-
-    for (size_t i = screen_width / 2; i < screen_width; i++) {
-        const auto pixel_color = gradient.lut[spectrum.db[i - screen_width / 2]];
-        pixel_row[i] = pixel_color;
-    }
+    // The two contiguous FFT halves share one LCD write window. Map bins
+    // directly through the palette without allocating or copying a pixel row.
+    const size_t width = screen_width;
+    const size_t left = width / 2;
+    const size_t right = width - left;
+    if (!width || right > spectrum.db.size()) return;
     const auto draw_y = display.scroll(1);
-    display.draw_pixels(
-        {{0, draw_y}, {(int)pixel_row.size(), 1}},
-        pixel_row);
+    display.start_pixels({0, draw_y, static_cast<int>(width), 1});
+    display.stream_pixels_lut(spectrum.db.data() + spectrum.db.size() - left, gradient.lut.data(), left);
+    display.stream_pixels_lut(spectrum.db.data(), gradient.lut.data(), right);
 }
 
 bool WaterfallWidget::on_touch(const TouchEvent event) {
@@ -413,7 +403,7 @@ WaterfallView::WaterfallView(const bool cursor) {
     };
 
     waterfall_widget.on_touch_select = [this](int32_t x, int32_t y) {
-        if (y > screen_height - screen_height * 0.1) return;  // prevent ghost touch
+        if (y * 10 > screen_height * 9) return;  // prevent ghost touch
 
         frequency_scale.focus();  // focus on frequency scale to show cursor
 

@@ -346,6 +346,9 @@ bool reload_bundled_baseband() {
         return false;
 
     const size_t baseband_size = image_size - app_size;
+    if (static_cast<bool>(application_information.m4_app_tag) != (baseband_size != 0))
+        return false;
+
     const auto app_address = region.base() + baseband_size;
     const auto entry = reinterpret_cast<uintptr_t>(application_information.externalAppEntry);
     if (reinterpret_cast<uintptr_t>(application_information.memory_location) != app_address ||

@@ -124,8 +124,24 @@ jobs:
               sys.exit('Unexpected firmware length or version header')
           tag = int(hashlib.md5(version + b'\n').hexdigest()[:8], 16)
           for path in sorted(app.glob('*.ppma')):
-              if struct.unpack_from('<II', checked(path), 8) != (3, tag):
-                  sys.exit(f'Wrong app version in {path}')
+              data = checked(path)
+              address, entry, header, revision = struct.unpack_from('<4I', data)
+              if (header, revision) != (3, tag) or 0 not in data[16:32]:
+                  sys.exit(f'Wrong app version or name in {path}')
+              image, offset = struct.unpack_from('<4sI', data, 76)
+              app_size = offset or len(data) - 4
+              if app_size < 84 or app_size % 4 or app_size > len(data) - 4:
+                  sys.exit(f'Invalid app size in {path}')
+              m4 = data[app_size:-4]
+              if offset:
+                  if not re.fullmatch(b'[A-Z0-9]{4}', image) or not m4 or m4 != (fw / 'baseband' / (image.decode() + '.bin')).read_bytes():
+                      sys.exit(f'Mismatched bundled baseband in {path}')
+              elif image != bytes(4):
+                  sys.exit(f'Unexpected baseband tag in {path}')
+              if len(data) - (4 if offset else 0) > 40960 or address != 0x10080000 + len(m4):
+                  sys.exit(f'Invalid load region in {path}')
+              if not entry & 1 or not address + 84 <= (entry & ~1) < address + app_size:
+                  sys.exit(f'Invalid Thumb entry in {path}')
           print(f'{len(actual)} apps verified, tag {tag:08x}, reserve {space} bytes')
           PY
           mkdir -p h4/{FIRMWARE,APPS,WATERFALLS}

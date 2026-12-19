@@ -22,6 +22,7 @@
 
 #include "ui_menu.hpp"
 #include "rtc_time.hpp"
+#include "utility.hpp"
 #include <string_view>
 
 namespace ui {
@@ -94,32 +95,20 @@ void MenuItemView::paint(Painter& painter) {
         file_name = full_text.substr(0, tab_pos);
     }
 
-    bool draw_text = false;
-    std::string_view display_name = file_name;
+    // Keep one full cell between a long name and the right-aligned size.
+    // In narrow panes give the name priority over a clipped size.
+    const int available = rect.width() - offset_x - margin_x;
+    size_t columns = available > 0 ? available / char_width : 0;
+    if (!file_size_text.empty() && columns > file_size_text.size() + 1)
+        columns -= file_size_text.size() + 1;
+    else
+        file_size_text = {};
 
-    int available_width_px = rect.width() - offset_x;
-    if (available_width_px > 0) {
-        size_t max_name_chars = available_width_px / char_width;
-
-        if (!file_size_text.empty() && max_name_chars > file_size_text.length()) {
-            max_name_chars = max_name_chars - file_size_text.length() - 1;
-        }
-
-        if (max_name_chars > 0) {
-            draw_text = true;
-            can_scroll = (file_name.length() > max_name_chars);
-
-            if (file_name.length() > max_name_chars) {
-                if (highlighted()) {
-                    size_t max_scroll = file_name.length() - max_name_chars;
-                    size_t actual_offset = scroll_offset % (max_scroll + 1);
-                    display_name = file_name.substr(actual_offset, max_name_chars);
-                } else {
-                    display_name = file_name.substr(0, max_name_chars);
-                }
-            }
-        }
-    }
+    can_scroll = columns && file_name.size() > columns;
+    if (can_scroll && scroll_offset > file_name.size() - columns)
+        scroll_offset %= file_name.size() - columns + 1;
+    const auto display_name = file_name.substr(active && can_scroll ? scroll_offset : 0, columns);
+    const bool draw_text = columns != 0;
 
     // Escape sequences take no width, so only a plain name can be left out of the fill.
     Rect name_rect{};
@@ -129,7 +118,7 @@ void MenuItemView::paint(Painter& painter) {
 
     Rect body = rect;
     if (active) {
-        painter.draw_hline({rect.left(), rect.top()}, rect.width(), chrome.accent);
+        painter.draw_hline({rect.left(), rect.top()}, rect.width(), chrome.accent_bright);
         painter.draw_hline({rect.left(), rect.bottom() - 1}, rect.width(), chrome.accent);
 
         // Same 3px bar with and without icon; the label starts at offset_x >= bar_width + gap in both.
@@ -179,8 +168,6 @@ MenuView::MenuView(
 
     add_child(&arrow_more);
     arrow_more.set_focusable(false);
-    arrow_more.set_background(Theme::chrome().canvas);
-    arrow_more.set_foreground(Theme::chrome().canvas);
 }
 
 MenuView::~MenuView() {
@@ -190,28 +177,31 @@ MenuView::~MenuView() {
 void MenuView::set_parent_rect(const Rect new_parent_rect) {
     View::set_parent_rect(new_parent_rect);
 
-    displayed_max = (parent_rect().size().height() / item_height);
-    arrow_more.set_parent_rect({228, (Coord)(displayed_max * item_height), 8, 8});
+    const int height = size().height();
+    displayed_max = height > 0 ? height / item_height : 0;
+    const int footer = height - static_cast<int>(displayed_max * item_height);
+    arrow_more.hidden(footer < 8 || size().width() < 12);
+    if (!arrow_more.hidden())
+        arrow_more.set_parent_rect({size().width() - 12, height - (footer + 8) / 2, 8, 8});
 
-    // TODO: Clean this up :(
-    if (!menu_item_views.empty()) {
-        for (auto& item : menu_item_views)
-            remove_child(item.get());
-
-        menu_item_views.clear();
-        menu_item_views.shrink_to_fit();
+    // Keep existing row widgets across resizes. This also keeps hit testing
+    // independent of where the footer sits in the child list.
+    while (menu_item_views.size() > displayed_max) {
+        remove_child(menu_item_views.back().get());
+        menu_item_views.pop_back();
     }
-
-    for (size_t c = 0; c < displayed_max; c++) {
+    while (menu_item_views.size() < displayed_max) {
         auto item = std::make_unique<MenuItemView>(keep_highlight);
         add_child(item.get());
-
-        Coord y_pos = c * item_height;
-        item->set_parent_rect({{0, y_pos},
-                               {size().width(), (Coord)item_height}});
-
         menu_item_views.push_back(std::move(item));
     }
+    for (size_t i = 0; i < displayed_max; ++i)
+        menu_item_views[i]->set_parent_rect({0, static_cast<Coord>(i * item_height), size().width(), static_cast<Coord>(item_height)});
+
+    if (displayed_max && highlighted_item >= offset + displayed_max)
+        offset = highlighted_item - displayed_max + 1;
+    if (offset + displayed_max > menu_items.size())
+        offset = menu_items.size() > displayed_max ? menu_items.size() - displayed_max : 0;
 
     update_items();
 }
@@ -238,18 +228,13 @@ void MenuView::paint(Painter& painter) {
     if (rows_height < r.height()) {
         painter.fill_rectangle_except(
             {r.left(), r.top() + rows_height, r.width(), r.height() - rows_height},
-            arrow_more.screen_rect(),
+            arrow_more.hidden() ? Rect{} : arrow_more.screen_rect(),
             Theme::chrome().canvas);
     }
 }
 
 void MenuView::on_tick_second() {
-    // set_foreground() dirties the arrow; while there is nothing more it keeps the canvas colour it was last given.
-    if (more)
-        arrow_more.set_foreground(blink ? Theme::chrome().accent : Theme::chrome().canvas);
-
-    blink = !blink;
-
+    if (!has_focus() && !keep_highlight) return;
     increment_scroll();
 }
 
@@ -258,10 +243,10 @@ void MenuView::clear() {
         item->set_item(nullptr);
 
     menu_items.clear();
-    menu_items.shrink_to_fit();
     highlighted_item = 0;
     offset = 0;
     reset_scroll();
+    update_items();
 }
 
 size_t MenuView::item_count() const {
@@ -282,16 +267,18 @@ void MenuView::add_items(std::initializer_list<MenuItem> new_items) {
 void MenuView::update_items() {
     size_t i = 0;
 
-    if (menu_items.size() > displayed_max + offset) {
-        more = true;
-        blink = true;
-    } else if (more) {
-        more = false;
-        arrow_more.set_foreground(Theme::chrome().canvas);
-    }
+    // A steady indicator stays readable without invalidating the LCD each second.
+    more = menu_items.size() > displayed_max + offset;
+    arrow_more.set_background(Theme::chrome().canvas);
+    arrow_more.set_foreground(more ? Theme::chrome().accent : Theme::chrome().canvas);
 
     for (auto& item : menu_item_views) {
-        if (i >= menu_items.size()) break;
+        if (i + offset >= menu_items.size()) {
+            item->set_item(nullptr);
+            item->unhighlight();
+            ++i;
+            continue;
+        }
 
         // Assign item data to MenuItemViews according to offset
         item->set_item(&menu_items[i + offset]);
@@ -313,7 +300,7 @@ MenuItemView* MenuView::item_view(size_t index) const {
 bool MenuView::set_highlighted(int32_t new_value) {
     int32_t item_count = (int32_t)menu_items.size();
 
-    if (new_value < 0 || item_count == 0)
+    if (new_value < 0 || item_count == 0 || !displayed_max)
         return false;
 
     if (new_value >= item_count)
@@ -349,22 +336,19 @@ uint32_t MenuView::highlighted_index() const {
 }
 
 void MenuView::on_focus() {
+    if (!displayed_max || menu_items.empty()) return;
     item_view(highlighted_item - offset)->highlight();
 }
 
 void MenuView::on_blur() {
-    if (!keep_highlight)
+    if (!keep_highlight && displayed_max && !menu_items.empty())
         item_view(highlighted_item - offset)->unhighlight();
 }
 
 bool MenuView::on_touch(const TouchEvent event) {
-    size_t i = 0;
-    for (const auto child : children_) {
-        if (i >= menu_item_views.size()) break;
-        if (child->screen_rect().contains(event.point)) {
+    for (size_t i = 0; i < menu_item_views.size() && i + offset < menu_items.size(); ++i) {
+        if (menu_item_views[i]->screen_rect().contains(event.point))
             return set_highlighted(i + offset);
-        }
-        i++;
     }
     return false;
 }
@@ -415,7 +399,8 @@ bool MenuView::on_keyboard(const KeyboardEvent key) {
 }
 
 bool MenuView::on_encoder(const EncoderEvent event) {
-    set_highlighted(highlighted_item + event);
+    const auto index = static_cast<int64_t>(highlighted_item) + event;
+    set_highlighted(clip<int64_t>(index, 0, INT32_MAX));
     return true;
 }
 

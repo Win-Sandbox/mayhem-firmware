@@ -1158,14 +1158,19 @@ void Checkbox::paint(Painter& painter) {
 }
 
 bool Checkbox::on_key(const KeyEvent key) {
-    if (key == KeyEvent::Select)
-        return set_value(not value_);
+    if (key == KeyEvent::Select) {
+        set_value(not value_);
+        return true;
+    }
 
     return false;
 }
 
 bool Checkbox::on_keyboard(const KeyboardEvent event) {
-    if (event == 10 || event == 32) return set_value(not value_);
+    if (event == 10 || event == 32) {
+        set_value(not value_);
+        return true;
+    }
     return false;
 }
 
@@ -1897,7 +1902,7 @@ size_t ImageOptionsField::selected_index() const {
 }
 
 size_t ImageOptionsField::selected_index_value() const {
-    return options[selected_index_].second;
+    return selected_index_ < options.size() ? options[selected_index_].second : 0;
 }
 
 void ImageOptionsField::getAccessibilityText(std::string& result) {
@@ -1953,11 +1958,16 @@ void ImageOptionsField::paint(Painter& painter) {
         {screen_rect().location(), {screen_rect().size().width() + 4, screen_rect().size().height() + 4}},
         selected ? chrome.accent : chrome.border);
 
-    painter.draw_bitmap(
-        {screen_pos().x() + 2, screen_pos().y() + 2},
-        *options[selected_index_].first,
-        foreground_,
-        background_);
+    if (selected_index_ < options.size() && options[selected_index_].first) {
+        painter.draw_bitmap(
+            {screen_pos().x() + 2, screen_pos().y() + 2},
+            *options[selected_index_].first,
+            foreground_,
+            background_);
+    } else {
+        const auto r = screen_rect();
+        painter.fill_rectangle({r.left() + 1, r.top() + 1, r.width() + 2, r.height() + 2}, background_);
+    }
 }
 
 void ImageOptionsField::on_focus() {
@@ -1967,7 +1977,9 @@ void ImageOptionsField::on_focus() {
 }
 
 bool ImageOptionsField::on_encoder(const EncoderEvent delta) {
-    set_selected_index(selected_index() + delta);
+    if (options.empty()) return false;
+    const auto index = clip<int64_t>(static_cast<int64_t>(selected_index()) + delta, 0, options.size() - 1);
+    set_selected_index(index);
     return true;
 }
 
@@ -2011,11 +2023,13 @@ size_t OptionsField::selected_index() const {
 }
 
 const OptionsField::name_t& OptionsField::selected_index_name() const {
-    return options_[selected_index_].first;
+    static const name_t empty{};
+    return selected_index_ < options_.size() ? options_[selected_index_].first : empty;
 }
 
 const OptionsField::value_t& OptionsField::selected_index_value() const {
-    return options_[selected_index_].second;
+    static constexpr value_t empty = 0;
+    return selected_index_ < options_.size() ? options_[selected_index_].second : empty;
 }
 
 void OptionsField::getAccessibilityText(std::string& result) {
@@ -2061,10 +2075,10 @@ void OptionsField::set_by_value(value_t v) {
 void OptionsField::set_by_nearest_value(value_t v) {
     size_t new_index = 0;
     size_t curr_index = 0;
-    int32_t min_diff = INT32_MAX;
+    int64_t min_diff = INT64_MAX;
 
     for (const auto& option : options_) {
-        auto diff = abs(v - option.second);
+        const int64_t diff = std::abs(static_cast<int64_t>(v) - option.second);
         if (diff < min_diff) {
             min_diff = diff;
             new_index = curr_index;
@@ -2130,15 +2144,19 @@ void OptionsField::on_focus() {
     }
 }
 
+// Most knob events move one step. Only a full turn through the list needs division.
+static size_t wrapped_index(size_t index, size_t count, EncoderEvent delta) {
+    if (index >= count) index = 0;
+    size_t steps = delta < 0 ? 0u - static_cast<uint32_t>(delta) : static_cast<uint32_t>(delta);
+    if (steps >= count) steps %= count;
+    if (delta < 0)
+        return steps > index ? count - (steps - index) : index - steps;
+    return steps >= count - index ? steps - (count - index) : index + steps;
+}
+
 bool OptionsField::on_encoder(const EncoderEvent delta) {
     if (options_.empty()) return false;
-    int32_t new_value = selected_index() + delta;
-    if (new_value < 0)
-        new_value = options_.size() - 1;
-    else if ((size_t)new_value >= options_.size())
-        new_value = 0;
-
-    set_selected_index(new_value);
+    set_selected_index(wrapped_index(selected_index(), options_.size(), delta));
     return true;
 }
 bool OptionsField::on_keyboard(const KeyboardEvent key) {
@@ -2297,15 +2315,8 @@ bool TextEdit::on_keyboard(const KeyboardEvent key) {
 }
 
 bool TextEdit::on_encoder(const EncoderEvent delta) {
-    int32_t new_pos = cursor_pos_ + delta;
-
-    // Let the encoder wrap around the ends of the text.
-    if (new_pos < 0)
-        new_pos = text_.length();
-    else if (static_cast<size_t>(new_pos) > text_.length())
-        new_pos = 0;
-
-    set_cursor(new_pos);
+    // Include the insertion position after the last character when wrapping.
+    set_cursor(wrapped_index(cursor_pos_, text_.length() + 1, delta));
     return true;
 }
 
@@ -2482,12 +2493,11 @@ void BatteryTextField::paint(Painter& painter) {
     const Font& small_font = font::fixed_5x8;
     const int line_height = small_font.line_height();
 
-    StringFormatBuffer buffer{};
+    char digits[3];
     std::string_view txt_batt{"UNK"};
     if (percent_ <= 100) {
-        size_t length = 0;
-        const char* digits = to_string_dec_uint(percent_, buffer, length);
-        txt_batt = std::string_view{digits, length};
+        const auto* end = put_dec(digits, percent_, 1);
+        txt_batt = std::string_view{digits, static_cast<size_t>(end - digits)};
     }
     int xdelta = 0;
     if (txt_batt.length() == 1)

@@ -199,24 +199,25 @@ void FreqManUIList::set_db(FreqmanDB& db) {
 }
 
 void FreqManUIList::adjust_selected_index(int delta) {
-    int32_t new_index = selected_index_ + delta;
-
-    // The selection went off the top of the screen, move up.
-    if (new_index < 0) {
-        start_index_ = std::max<int32_t>(start_index_ + new_index, 0);
+    if (!db_ || db_->empty() || visible_lines_ == 0) {
+        start_index_ = 0;
         selected_index_ = 0;
+        return;
     }
 
-    // Selection is off the bottom of the screen, move down.
-    else if (new_index >= (int32_t)visible_lines_) {
-        start_index_ = std::min<int32_t>(start_index_ + delta, db_->entry_count() - visible_lines_);
-        selected_index_ = visible_lines_ - 1;
-    }
+    // Apply the encoder delta to an absolute entry index before scrolling.
+    const auto count = static_cast<int64_t>(db_->entry_count());
+    const auto index = clip<int64_t>(static_cast<int64_t>(get_index()) + delta, 0, count - 1);
+    const auto visible = static_cast<int64_t>(visible_lines_);
+    const auto max_start = std::max<int64_t>(count - visible, 0);
+    start_index_ = std::min<int64_t>(start_index_, max_start);
 
-    // Otherwise, scroll within the screen, but not past the end.
-    else {
-        selected_index_ = std::min<int32_t>(new_index, db_->entry_count() - 1);
-    }
+    if (index < static_cast<int64_t>(start_index_))
+        start_index_ = index;
+    else if (index >= static_cast<int64_t>(start_index_) + visible)
+        start_index_ = index - visible + 1;
+
+    selected_index_ = index - start_index_;
 }
 
 } /* namespace ui */

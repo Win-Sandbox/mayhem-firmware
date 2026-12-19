@@ -77,6 +77,28 @@ add_subdirectory(test)
 
 add_dependencies(application.elf libopencm3_hackrf_usb)
 
+option(H4_SD_RX "Load Weather, Sonde and SubGhzD M4 images from the SD card" OFF)
+set(SPI_BASEBAND ${baseband_BINARY_DIR}/baseband.img)
+if(FLASH_TIER EQUAL 0 AND NOT BOARD STREQUAL "PRALINE")
+    set(SPI_BASEBAND ${CMAKE_CURRENT_BINARY_DIR}/packed_baseband.img)
+    set(RX_MODE embedded)
+    if(H4_SD_RX)
+        set(RX_MODE sd)
+        set(SD_RX_COPY_COMMAND COMMAND ${CMAKE_COMMAND} -E copy_directory sdcard/BASEBAND firmware_tar/BASEBAND)
+        target_compile_definitions(application.elf PRIVATE H4_SD_RX)
+        target_include_directories(application.elf PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+        set(RX_MANIFEST ${CMAKE_CURRENT_BINARY_DIR}/sd_rx_images.hpp)
+    endif()
+    add_custom_target(pack_baseband
+        COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/split_sd_basebands.py ${CMAKE_CURRENT_BINARY_DIR} ${RX_MODE}
+        BYPRODUCTS ${SPI_BASEBAND} ${RX_MANIFEST}
+        VERBATIM)
+    add_dependencies(pack_baseband baseband)
+    add_dependencies(application.elf pack_baseband)
+elseif(H4_SD_RX)
+    message(FATAL_ERROR "H4_SD_RX requires the 1 MiB HackRF One build")
+endif()
+
 if(BOARD STREQUAL "PRALINE")
 	math(EXPR PRALINE_FINAL_SIZE "4 * 1024 * 1024")
 	set(PRALINE_FPGA_BIN ${CMAKE_CURRENT_SOURCE_DIR}/../hackrf/firmware/fpga/build/praline_fpga.bin)
@@ -99,9 +121,9 @@ else() # Sadly this part had to be duplicated (or at least I couldn't find a bet
 	# NOTE: Dependencies break if the .bin files aren't included in DEPENDS. WTF, CMake?
 	add_custom_command(
 		OUTPUT ${FIRMWARE_FILENAME}
-		COMMAND ${MAKE_SPI_IMAGE} ${TOOL_VERBOSE_FLAG} ${application_BINARY_DIR}/application.bin ${baseband_BINARY_DIR}/baseband.img ${FIRMWARE_FILENAME} ${FLASH_BYTES_LIMIT_SIZE} ${application_BINARY_DIR}/application.elf ${CMAKE_READELF}
+		COMMAND ${MAKE_SPI_IMAGE} ${TOOL_VERBOSE_FLAG} ${application_BINARY_DIR}/application.bin ${SPI_BASEBAND} ${FIRMWARE_FILENAME} ${FLASH_BYTES_LIMIT_SIZE} ${application_BINARY_DIR}/application.elf ${CMAKE_READELF}
 		DEPENDS baseband application ${MAKE_SPI_IMAGE}
-			${baseband_BINARY_DIR}/baseband.img ${application_BINARY_DIR}/application.bin
+			${SPI_BASEBAND} ${application_BINARY_DIR}/application.bin
 		VERBATIM
 	)
 endif()
@@ -146,6 +168,7 @@ add_custom_command(
 	COMMAND mkdir -p firmware_tar/APPS
 	COMMAND cp application/*.ppma firmware_tar/APPS
 	COMMAND cp standalone/*/*.ppmp firmware_tar/APPS
+	${SD_RX_COPY_COMMAND}
 	COMMAND cd firmware_tar && tar -caf ../${PPFW_FILENAME} *
 	DEPENDS firmware ${FIRMWARE_FILENAME} standalone_apps
 	# Dont use VERBATIM here as it prevents usage of globbing (*)

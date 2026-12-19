@@ -119,10 +119,8 @@ class CRC {
     }
 
     static constexpr value_type mask() {
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wshift-count-overflow"
-        return (~(~(0UL) << width()));
-#pragma GCC diagnostic pop
+        static_assert(Width > 0 && Width <= 32);
+        return std::numeric_limits<value_type>::max() >> (32 - Width);
     }
 
     static value_type reflect(value_type x) {

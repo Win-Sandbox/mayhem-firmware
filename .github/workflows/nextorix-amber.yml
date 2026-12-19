@@ -2,7 +2,7 @@ name: Nextorix Amber H4 QA
 
 on:
   push:
-    branches: [qa/nextorix-amber]
+    branches: [qa/nextorix-amber, optimize/nextorix-amber]
   workflow_dispatch:
 
 permissions:
@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        revision: [baseline, amber]
+        revision: [baseline, amber, sd]
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
@@ -40,7 +40,9 @@ jobs:
           mkdir arm
           tar -xjf arm.tar.bz2 --strip-components=1 -C arm
           echo "$RUNNER_TEMP/arm/bin" >> "$GITHUB_PATH"
-          echo "VERSION_STRING=nextorix-amber-$(TZ=Asia/Taipei date +%y%m%d)-$(git -C "$GITHUB_WORKSPACE" rev-parse --short=8 HEAD)" >> "$GITHUB_ENV"
+          prefix=nextorix-amber
+          if [[ "${{ matrix.revision }}" == sd ]]; then prefix=nx-sd-amber; fi
+          echo "VERSION_STRING=$prefix-$(TZ=Asia/Taipei date +%y%m%d)-$(git -C "$GITHUB_WORKSPACE" rev-parse --short=8 HEAD)" >> "$GITHUB_ENV"
       - name: Build HackRF One firmware and all Tier 0 apps
         shell: bash
         env:
@@ -50,7 +52,9 @@ jobs:
           echo "$VERSION_STRING" | tee build.log
           arm-none-eabi-gcc --version | tee -a build.log
           test "$(arm-none-eabi-gcc -dumpfullversion)" = 9.2.1
-          cmake -S . -B build -DFLASH_MB_LIMIT_SIZE=1 2>&1 | tee -a build.log
+          flags=()
+          if [[ "$REVISION" == sd ]]; then flags+=(-DH4_SD_RX=ON); fi
+          cmake -S . -B build -DFLASH_MB_LIMIT_SIZE=1 "${flags[@]}" 2>&1 | tee -a build.log
           if [[ "$REVISION" == baseline ]]; then
             # The pinned baseline fails the GSM app export. Measure the two
             # real images independently so that failure cannot hide its size.
@@ -66,6 +70,10 @@ jobs:
         if: always()
         run: |
           mkdir -p evidence
+          if test -f build/firmware/packed_baseband.img; then
+            cp build/firmware/packed_baseband.img evidence/
+          fi
+          if test -f build/firmware/sd_rx_images.hpp; then cp build/firmware/sd_rx_images.hpp evidence/; fi
           if test -f build.log; then cp build.log evidence/; fi
           cd build/firmware/application
           cp application.map "$GITHUB_WORKSPACE/evidence/"
@@ -80,12 +88,12 @@ jobs:
           name: ${{ matrix.revision }}-evidence
           path: evidence/
       - name: Check changed C++ sources
-        if: matrix.revision == 'amber' && !cancelled()
+        if: matrix.revision != 'baseline' && !cancelled()
         run: |
           git diff --name-only -z --diff-filter=ACMR "$BASE" HEAD -- '*.cpp' '*.hpp' |
             xargs -0 -r tools/clang-format.sh --dry-run --Werror --style=file --
       - name: Check Flash budget, headers, app set and checksums
-        if: matrix.revision == 'amber'
+        if: matrix.revision != 'baseline'
         run: |
           python3 - <<'PY'
           import hashlib, os, re, struct, sys
@@ -124,10 +132,16 @@ jobs:
           cp build/firmware/portapack-mayhem-firmware.bin h4/FIRMWARE/
           cp build/firmware/application/*.ppma h4/APPS/
           cp sdcard/WATERFALLS/nextorix_amber.txt h4/WATERFALLS/
+          if [[ "${{ matrix.revision }}" == sd ]]; then
+            cp -r build/firmware/sdcard/BASEBAND h4/
+            for tag in PWTH PSON PSGD; do
+              cmp "build/firmware/baseband/$tag.bin" "h4/BASEBAND/$tag.bin"
+            done
+          fi
           cd h4
-          sha256sum FIRMWARE/* APPS/* WATERFALLS/* > SHA256SUMS
+          sha256sum */* > SHA256SUMS
       - uses: actions/upload-artifact@v4
-        if: matrix.revision == 'amber'
+        if: matrix.revision != 'baseline'
         with:
           name: H4-${{ env.VERSION_STRING }}
           path: h4/
@@ -189,19 +203,24 @@ jobs:
               return sections, objects, symbols
 
           before = read('baseline')
-          after = read('amber')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
-              for index, title in enumerate(['Bytes', 'Top 15 input object increases (excludes padding)', 'Top 15 symbol increases']):
-                  a, b = before[index], after[index]
-                  print(f'### {title}\n\n|Name|HEAD|Amber|Delta|\n|---|---:|---:|---:|', file=out)
-                  if not a or not b:
-                      print('\nUnavailable. See build.log and linker maps.', file=out)
+              for variant in ['amber', 'sd']:
+                  print('## ' + variant, file=out)
+                  if not Path(variant + '-evidence/application.map').exists():
+                      print('No linked application. See the build job.', file=out)
                       continue
-                  names = sorted(a.keys() | b.keys()) if index == 0 else [k for k, v in (b - a).most_common(15)]
-                  for key in names:
-                      label = key.replace('|', '&#124;')
-                      if index == 0 and (key not in a or key not in b):
-                          print(f'|{label}|{a.get(key, "-")}|{b.get(key, "-")}|-|', file=out)
-                      else:
-                          print(f'|{label}|{a[key]}|{b[key]}|{b[key]-a[key]:+}|', file=out)
-                  print(file=out)
+                  after = read(variant)
+                  for index, title in enumerate(['Bytes', 'Top 15 input object increases (excludes padding)', 'Top 15 symbol increases']):
+                      a, b = before[index], after[index]
+                      print(f'### {title}\n\n|Name|HEAD|Amber|Delta|\n|---|---:|---:|---:|', file=out)
+                      if not a or not b:
+                          print('\nUnavailable. See build.log and linker maps.', file=out)
+                          continue
+                      names = sorted(a.keys() | b.keys()) if index == 0 else [k for k, v in (b - a).most_common(15)]
+                      for key in names:
+                          label = key.replace('|', '&#124;')
+                          if index == 0 and (key not in a or key not in b):
+                              print(f'|{label}|{a.get(key, "-")}|{b.get(key, "-")}|-|', file=out)
+                          else:
+                              print(f'|{label}|{a[key]}|{b[key]}|{b[key]-a[key]:+}|', file=out)
+                      print(file=out)

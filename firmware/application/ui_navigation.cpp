@@ -81,6 +81,12 @@
 #endif
 
 #include "core_control.hpp"
+#ifdef H4_SD_RX
+#include "baseband_api.hpp"
+#include "crc.hpp"
+#include "image_read.hpp"
+#include "sd_rx_images.hpp"
+#endif
 #include "file.hpp"
 #include "file_reader.hpp"
 #include "png_writer.hpp"
@@ -100,6 +106,51 @@ using portapack::transmitter_model;
 namespace pmem = portapack::persistent_memory;
 
 namespace ui {
+
+#ifdef H4_SD_RX
+// Only single-image receivers may use this path. They start synchronously
+// in their constructors, before an external app can take ownership of M4 RAM.
+static bool prepare_rx(const char16_t* path, size_t size, uint32_t checksum) {
+    constexpr auto ram = portapack::memory::map::m4_code;
+    if (baseband::is_image_running() || !size || size > ram.size())
+        return false;
+
+    File file;
+    if (file.open(path) || file.size() != size)
+        return false;
+
+    auto* data = reinterpret_cast<uint8_t*>(ram.base());
+    m4_set_bundled_reloader(nullptr);
+    if (!read_image_exact(file, data, size))
+        return false;
+
+    CRC<32, true, true> crc{0x04c11db7, 0xffffffff, 0xffffffff};
+    crc.process_bytes(data, size);
+    return crc.checksum() == checksum;
+}
+
+template <typename T>
+static std::unique_ptr<View> launch_rx(NavigationView& nav, const char16_t* path, size_t size, uint32_t checksum) {
+    if (!prepare_rx(path, size, checksum))
+        return std::make_unique<ModalMessageView>(nav, "Receiver unavailable", "Check SD card and copy\nthe matching BASEBAND\nfolder. Then try again.", INFO, nullptr);
+    return std::make_unique<T>(nav);
+}
+
+template <>
+std::unique_ptr<View> ViewFactory<WeatherView>::produce(NavigationView& nav) const {
+    return launch_rx<WeatherView>(nav, u"BASEBAND/PWTH.bin", SD_RX_PWTH_SIZE, SD_RX_PWTH_CRC);
+}
+
+template <>
+std::unique_ptr<View> ViewFactory<SondeView>::produce(NavigationView& nav) const {
+    return launch_rx<SondeView>(nav, u"BASEBAND/PSON.bin", SD_RX_PSON_SIZE, SD_RX_PSON_CRC);
+}
+
+template <>
+std::unique_ptr<View> ViewFactory<SubGhzDView>::produce(NavigationView& nav) const {
+    return launch_rx<SubGhzDView>(nav, u"BASEBAND/PSGD.bin", SD_RX_PSGD_SIZE, SD_RX_PSGD_CRC);
+}
+#endif
 
 // TODO(u-foka): Check consistency of command names (where we add rx/tx postfix)
 const NavigationView::AppList NavigationView::appList = {

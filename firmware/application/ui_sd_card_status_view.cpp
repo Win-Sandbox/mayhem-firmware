@@ -54,28 +54,26 @@ const Bitmap& bitmap_sd_card(const sd_card::Status status) {
     }
 }
 
-static Color color_sd_card_error = Theme::getInstance()->error_dark->foreground;
-static Color color_sd_card_unknown = Theme::getInstance()->warning_dark->foreground;
-static Color color_sd_card_ok = Theme::getInstance()->ok_dark->foreground;
-
+// Read from the active theme on every call so the icon follows theme changes.
 const Color color_sd_card(const sd_card::Status status) {
+    const auto& chrome = Theme::chrome();
     switch (status) {
         case sd_card::Status::IOError:
         case sd_card::Status::MountError:
         case sd_card::Status::ConnectError:
-            return color_sd_card_error;
+            return chrome.alert;
 
         case sd_card::Status::NotPresent:
-            return color_sd_card_unknown;
+            return chrome.accent_bright;
 
         case sd_card::Status::Present:
-            return color_sd_card_unknown;
+            return chrome.accent_bright;
 
         case sd_card::Status::Mounted:
-            return color_sd_card_ok;
+            return chrome.ok;
 
         default:
-            return color_sd_card_unknown;
+            return chrome.accent_bright;
     }
 }
 
@@ -83,7 +81,7 @@ const Color color_sd_card(const sd_card::Status status) {
 
 SDCardStatusView::SDCardStatusView(
     const Rect parent_rect)
-    : ImageButton{parent_rect, &bitmap_sd_card_unknown, detail::color_sd_card_unknown, Theme::getInstance()->bg_dark->background} {
+    : ImageButton{parent_rect, &bitmap_sd_card_unknown, Theme::chrome().accent_bright, Theme::chrome().surface} {
 }
 
 void SDCardStatusView::on_show() {
@@ -96,12 +94,28 @@ void SDCardStatusView::on_hide() {
     sd_card::status_signal -= sd_card_status_signal_token;
 }
 
+// Draws straight from the current status instead of calling the Image setters,
+// so painting never marks widgets dirty. State colours follow the opaque
+// branch of Image::paint: pressed = black on accent, focused = canvas on the
+// icon's own colour.
 void SDCardStatusView::paint(Painter& painter) {
+    const auto& chrome = Theme::chrome();
     const auto status = sd_card::status();
-    set_bitmap(&detail::bitmap_sd_card(status));
-    set_foreground(detail::color_sd_card(status));
-
-    ImageButton::paint(painter);
+    const Color icon_color = detail::color_sd_card(status);
+    Color fg = icon_color;
+    Color bg = chrome.surface;
+    if (highlighted()) {
+        fg = Color::black();
+        bg = chrome.accent;
+    } else if (has_focus()) {
+        bg = (icon_color.v == chrome.canvas.v) ? chrome.accent : icon_color;
+        fg = chrome.canvas;
+    }
+    painter.draw_bitmap(
+        screen_pos(),
+        detail::bitmap_sd_card(status),
+        fg,
+        bg);
 }
 
 void SDCardStatusView::on_status(const sd_card::Status) {

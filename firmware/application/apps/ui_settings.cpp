@@ -1126,7 +1126,7 @@ SetThemeView::SetThemeView(NavigationView& nav) {
             portapack::persistent_memory::set_ui_theme_id((uint8_t)selected);
             Theme::SetTheme((Theme::ThemeId)selected);
             if (checkbox_menuset.value()) {
-                pmem::set_menu_color(Theme::getInstance()->bg_medium->background);
+                pmem::set_menu_color(Theme::chrome().surface);
             }
             send_system_refresh();
         }

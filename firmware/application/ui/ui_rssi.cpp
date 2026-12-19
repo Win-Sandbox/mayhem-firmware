@@ -59,6 +59,8 @@ void RSSI::paint(Painter& painter) {
     constexpr int raw_max = (int)(((rssi_sample_range * rssi_voltage_max) / adc_voltage_max) + 0.5f);
     constexpr int raw_delta = raw_max - raw_min;
 
+    const auto& chrome = Theme::chrome();
+
     if (!vertical_rssi_enabled) {
         // horizontal left to right level meters
         const range_t<int> x_avg_range{0, r.width() - 1};
@@ -73,38 +75,38 @@ void RSSI::paint(Painter& painter) {
         const Rect r0{r.left(), r.top(), x_min, r.height()};
         painter.fill_rectangle(
             r0,
-            Theme::getInstance()->fg_blue->foreground);
+            chrome.text_off);
 
         // x_avg
         const Rect r1{r.left() + x_min, r.top(), x_avg - x_min, r.height()};
         painter.fill_rectangle(
             r1,
-            Theme::getInstance()->fg_red->foreground);
+            chrome.ok);
 
         // x_avg middle marker
         const Rect r2{r.left() + x_avg, r.top(), 1, r.height()};
         painter.fill_rectangle(
             r2,
-            Color::white());
+            chrome.accent_bright);
 
         // x_max
         const Rect r3{r.left() + x_avg + 1, r.top(), x_max - (x_avg + 1), r.height()};
         painter.fill_rectangle(
             r3,
-            Theme::getInstance()->fg_red->foreground);
+            chrome.ok);
 
-        // filling last part in black
+        // filling last part with the track colour
         const Rect r4{r.left() + x_max, r.top(), r.width() - x_max, r.height()};
         painter.fill_rectangle(
             r4,
-            Theme::getInstance()->bg_darkest->background);
+            chrome.canvas);
 
-        // show green peak value
+        // show peak value
         if (peak_enabled) {
             const Rect r5{r.left() + peak - 3, r.top(), 3, r.height()};
             painter.fill_rectangle(
                 r5,
-                Theme::getInstance()->fg_orange->foreground);
+                chrome.accent_bright);
         }
 
         // dB - x
@@ -116,7 +118,7 @@ void RSSI::paint(Painter& painter) {
 
         const Rect r_db{r.left() + x_db, r.top(), 1, r.height()};
 
-        if (db_) painter.fill_rectangle(r_db, Color::green());
+        if (db_) painter.fill_rectangle(r_db, chrome.accent);
     } else {
         // vertical bottom to top level meters
         const range_t<int> y_avg_range{0, r.height() - 1};
@@ -130,41 +132,41 @@ void RSSI::paint(Painter& painter) {
 
         // y_min
         const Rect r0{r.left(), r.bottom() - y_min, r.width(), y_min};
-        painter.fill_rectangle(  // TODO: the blue plot is broken in vertical bars, not from the dB PR (#2403)
+        painter.fill_rectangle(  // TODO: the min plot is broken in vertical bars, not from the dB PR (#2403)
             r0,
-            Color::blue());
+            chrome.text_off);
 
         // y_avg
         const Rect r1{r.left(), r.bottom() - y_avg, r.width(), y_avg - y_min};
         painter.fill_rectangle(
             r1,
-            Color::red());
+            chrome.ok);
 
         // y_avg middle marker
         const Rect r2{r.left(), r.bottom() - y_avg, r.width(), 1};
         painter.fill_rectangle(
             r2,
-            Color::white());
+            chrome.accent_bright);
 
         // y_max
         const Rect r3{r.left(), r.bottom() - y_max, r.width(), y_max - y_avg};
         // const Rect r3 {  r.left(), r.bottom() - y_max , r.width() , y_max - y_avg - 1 };
         painter.fill_rectangle(
             r3,
-            Color::red());
+            chrome.ok);
 
-        // fill last part of level in black
+        // fill last part of level with the track colour
         const Rect r4{r.left(), r.top(), r.width(), r.height() - y_max};
         painter.fill_rectangle(
             r4,
-            Color::black());
+            chrome.canvas);
 
-        // show green peak value if enabled
+        // show peak value if enabled
         if (peak_enabled) {
             const Rect r5{r.left(), r.bottom() - peak - 3, r.width(), 3};
             painter.fill_rectangle(
                 r5,
-                Color::orange());
+                chrome.accent_bright);
         }
 
         // dB - y
@@ -175,7 +177,7 @@ void RSSI::paint(Painter& painter) {
         const int16_t y_db = y_db_range.clip((db_ - db_min) * r.height() / db_delta);
 
         const Rect r_db{r.left(), r.bottom() - y_db, r.width(), 3};
-        if (db_) painter.fill_rectangle(r_db, Color::green());
+        if (db_) painter.fill_rectangle(r_db, chrome.accent);
     }
     if (pitch_rssi_enabled) {
         baseband::set_pitch_rssi((avg_ - raw_min) * 2000 / raw_delta, true);
@@ -184,7 +186,7 @@ void RSSI::paint(Painter& painter) {
         const Rect r6{r.left(), r.top(), r.width(), r.height()};
         painter.draw_rectangle(
             r6,
-            Color::white());  // TODO this and all the following Color struct call should satisfy the new "theme" system ref
+            chrome.accent);
     }
 }
 
@@ -210,18 +212,26 @@ void RSSI::set_pitch_rssi(bool enabled) {
 }
 
 void RSSI::set_vertical_rssi(bool enabled) {
-    if (enabled)
-        vertical_rssi_enabled = true;
-    else
-        vertical_rssi_enabled = false;
+    if (vertical_rssi_enabled != enabled) {
+        vertical_rssi_enabled = enabled;
+        set_dirty();
+    }
 }
 
 void RSSI::set_peak(bool enabled, size_t duration) {
-    peak_enabled = enabled;
     peak_duration = duration;
+    if (peak_enabled != enabled) {
+        peak_enabled = enabled;
+        set_dirty();
+    }
 }
 
 void RSSI::on_statistics_update(const RSSIStatistics& statistics) {
+    const uint8_t old_min = min_;
+    const uint8_t old_avg = avg_;
+    const uint8_t old_max = max_;
+    const uint8_t old_peak = peak_;
+
     min_ = statistics.min;
     avg_ = statistics.accumulator / statistics.count;
     max_ = statistics.max;
@@ -235,6 +245,11 @@ void RSSI::on_statistics_update(const RSSIStatistics& statistics) {
             peak_ = max_;
         }
     }
+
+    // paint() also feeds the pitch tone, so keep repainting while that is enabled.
+    if (!pitch_rssi_enabled && min_ == old_min && avg_ == old_avg && max_ == old_max && peak_ == old_peak)
+        return;
+
     set_dirty();
 }
 
@@ -266,6 +281,7 @@ void RSSIGraph::paint(Painter& painter) {
     graph_min_ = GRAPH_MIN_ALL_ZERO_FLAG;  // if it stays at that value the whole graphlist min are zero
     graph_max_ = 0;
     int avg_sum = 0;
+    const auto& chrome = Theme::chrome();
     for (int n = 1; (unsigned)n <= graph_list.size(); n++) {
         xpos = (r.width() * (graph_list.size() - n)) / graph_list.size();
         int size = abs(xpos - prev_xpos);
@@ -280,11 +296,11 @@ void RSSIGraph::paint(Painter& painter) {
         }
         avg_sum += entry.rssi_avg;
 
-        // black
+        // background
         const Rect r0{r.right() - prev_xpos, r.top(), size, r.height()};
         painter.fill_rectangle(
             r0,
-            Color::black());
+            chrome.canvas);
 
         // y_max
         int top_y_val = max(entry.rssi_max, prev_entry.rssi_max);
@@ -540,6 +556,10 @@ bool RSSI::on_touch(const TouchEvent event) {
 }
 
 void RSSI::set_db(int16_t db) {
-    db_ = db;
+    // on_statistics_update() skips unchanged levels, so a new dB marker needs its own repaint.
+    if (db_ != db) {
+        db_ = db;
+        set_dirty();
+    }
 }
 } /* namespace ui */

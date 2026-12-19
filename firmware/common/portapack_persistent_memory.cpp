@@ -417,7 +417,8 @@ void defaults() {
     set_encoder_dial_sensitivity(DIAL_SENSITIVITY_NORMAL);
     set_encoder_dial_direction(false);  // false = normal, true = reverse
     set_config_speaker_disable(true);   // Disable AK4951 speaker by default (in case of OpenSourceSDRLab H2)
-    set_menu_color(Color::grey());
+    set_ui_theme_id(Theme::NextorixAmber);
+    set_menu_color(Color(11, 13, 16));  // NextorixAmber chrome surface
     set_ui_hide_numeric_battery(true);  // hide the numeric battery by default - no space to display it
 
     // Default values for recon app.

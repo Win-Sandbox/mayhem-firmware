@@ -37,6 +37,7 @@
 #include "ui_fileman.hpp"
 #include "ui_flash_utility.hpp"
 #include "ui_font_fixed_8x16.hpp"
+#include "ui_nx_splash.hpp"
 #include "ui_freqman.hpp"
 #include "ui_iq_trim.hpp"
 #include "ui_looking_glass_app.hpp"
@@ -90,6 +91,8 @@
 
 #include <locale>
 #include <codecvt>
+#include <iterator>
+#include <string_view>
 
 using portapack::receiver_model;
 using portapack::transmitter_model;
@@ -271,6 +274,216 @@ void NavigationView::launch_search_entry(ViewFactoryBase* factory, std::string c
     display_modal("Search", "Failed to start:\n" + call_name);
 }
 
+/* Bar and dialog chrome helpers *****************************************/
+
+namespace {
+
+// TX state currently shown by the title bar. SystemView::paint_overlay()
+// compares it with TransmitterModel every frame and dirties the bar on change.
+bool tx_shown{false};
+
+// Icons whose bitmaps draw on their bar's rule row, ordered left to right.
+// In the title bar only the converter, mute and speaker bitmaps use row 15
+// (all other title bar bitmaps and the 5x8 battery text leave it blank); in
+// the info bar the search icon uses row 0.
+Image* title_rule_icons[3]{};
+Image* info_rule_icons[1]{};
+
+// Draws the 1px rule r in colour c, skipping the pixels that the given
+// attached icons draw on the same row.
+void draw_rule(Painter& painter, const Rect r, const Color c, Image* const* icons, const size_t count) {
+    const int y = r.top();
+    const int x_end = r.right();
+    int x = r.left();
+    for (size_t n = 0; n < count; ++n) {
+        Image* const icon = icons[n];
+        if (icon == nullptr || icon->parent() == nullptr || icon->hidden())
+            continue;
+        const Point pos = icon->screen_pos();
+        const Bitmap& bmp = icon->bitmap();
+        const int width = bmp.size.width();
+        const int row = y - pos.y();
+        if (row < 0 || row >= bmp.size.height())
+            continue;
+        for (int col = 0; col < width; ++col) {
+            const int px = pos.x() + col;
+            const int bit = row * width + col;
+            if (px < x || px >= x_end || !(bmp.data[bit >> 3] & (1U << (bit & 7))))
+                continue;
+            if (px > x)
+                painter.fill_rectangle({x, y, px - x, 1}, c);
+            x = px + 1;
+        }
+    }
+    if (x_end > x)
+        painter.fill_rectangle({x, y, x_end - x, 1}, c);
+}
+
+// The rules are the last child of their bar, so they are painted over the
+// opaque icon and text cells. SystemView::paint_overlay() dirties them when
+// another child of the bar is about to repaint.
+class TitleBarRule : public Widget {
+   public:
+    void paint(Painter& painter) override {
+        const auto& chrome = Theme::chrome();
+        draw_rule(painter, screen_rect(), tx_shown ? chrome.alert : chrome.border,
+                  title_rule_icons, std::size(title_rule_icons));
+    }
+};
+
+class InfoBarRule : public Widget {
+   public:
+    void paint(Painter& painter) override {
+        draw_rule(painter, screen_rect(), Theme::chrome().border,
+                  info_rule_icons, std::size(info_rule_icons));
+    }
+};
+
+TitleBarRule title_rule{};
+InfoBarRule info_rule{};
+
+void keep_rule_last(View& bar, Widget& rule) {
+    const auto& children = bar.children();
+    if (!children.empty() && children.back() == &rule)
+        return;
+    bar.remove_child(&rule);
+    bar.add_child(&rule);
+}
+
+// True when any visible descendant of w other than rule is due to be
+// repainted. Hidden widgets are never painted, so their dirty flag never clears.
+bool children_dirty(const Widget& w, const Widget& rule) {
+    for (const auto child : w.children()) {
+        if (child != &rule && !child->hidden() && (child->dirty() || children_dirty(*child, rule)))
+            return true;
+    }
+    return false;
+}
+
+void set_colors(Image& image, const Color foreground, const Color background) {
+    image.set_foreground(foreground);
+    image.set_background(background);
+}
+
+// Version text tone, chosen once by the InformationView constructor.
+SurfaceText version_tone = SurfaceText::Dim;
+
+// appList is built during static initialisation, before any theme is set, so
+// its plain white/grey (chrome, not app identity) colours are mapped here.
+Color app_icon_color(const Color c) {
+    if (c.v == Color::white().v || c.v == Color::light_grey().v)
+        return Theme::chrome().text;
+    if (c.v == Color::grey().v || c.v == Color::dark_grey().v)
+        return Theme::chrome().text_dim;
+    return c;
+}
+
+char ascii_upper(char c) {
+    return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+}
+
+// True when lower_word (lower case) occurs in text, case-insensitive.
+bool contains_nocase(std::string_view text, std::string_view lower_word) {
+    if (lower_word.empty() || lower_word.size() > text.size())
+        return false;
+    for (size_t i = 0; i + lower_word.size() <= text.size(); ++i) {
+        size_t j = 0;
+        while (j < lower_word.size() && ascii_lower(text[i + j]) == lower_word[j])
+            ++j;
+        if (j == lower_word.size())
+            return true;
+    }
+    return false;
+}
+
+// ModalMessageView currently shown by NavigationView: set by its focus(), which
+// update_view() calls, and cleared by free_view() before it can be destroyed.
+const Widget* shown_modal{nullptr};
+
+// Marks w and all of its descendants as painted.
+void clean_tree(Widget& w) {
+    w.set_clean();
+    for (const auto child : w.children())
+        clean_tree(*child);
+}
+
+// Marks the direct children of w dirty (notification entries paint themselves
+// and their own children, so this is enough to redraw them on top).
+void dirty_children(const Widget& w) {
+    for (const auto child : w.children())
+        child->set_dirty();
+}
+
+// True when a single visible child of layer covers all of r.
+bool covered_by(const Widget& layer, const Rect r) {
+    if (layer.hidden())
+        return false;
+    for (const auto child : layer.children()) {
+        const Rect c = child->screen_rect();
+        if (!child->hidden() && c.left() <= r.left() && c.top() <= r.top() && c.right() >= r.right() && c.bottom() >= r.bottom())
+            return true;
+    }
+    return false;
+}
+
+// Fills area with c except the holes (cells drawn by the caller or by child
+// widgets). Holes may overlap or reach outside area; every other pixel of
+// area is written exactly once.
+void fill_except(Painter& painter, const Rect area, const Rect* holes, const size_t n, const Color c) {
+    const int x_end = area.right();
+    const int y_end = area.bottom();
+    for (int y = area.top(); y < y_end;) {
+        // Rows [y, y_next) are crossed by the same holes.
+        int y_next = y_end;
+        for (size_t i = 0; i < n; ++i) {
+            const int top = holes[i].top();
+            const int bottom = holes[i].bottom();
+            if (top > y && top < y_next)
+                y_next = top;
+            if (bottom > y && bottom < y_next)
+                y_next = bottom;
+        }
+        // Left to right: fill up to the nearest hole crossing these rows, then skip it.
+        for (int x = area.left(); x < x_end;) {
+            int hole_left = x_end;
+            int hole_right = x_end;
+            for (size_t i = 0; i < n; ++i) {
+                const Rect& h = holes[i];
+                if (h.top() <= y && h.bottom() > y && h.right() > x && h.left() < hole_left) {
+                    hole_left = h.left();
+                    hole_right = h.right();
+                }
+            }
+            if (hole_left > x)
+                painter.fill_rectangle({x, y, hole_left - x, y_next - y}, c);
+            x = std::max(x, hole_right);
+        }
+        y = y_next;
+    }
+}
+
+}  // namespace
+
+// Nextorix double-line panel on r, shared with NotificationEntryView (declared
+// in ui_notifications.cpp): outer frame in `frame` with cut corners, 1px surface
+// gap, inner border frame, then a surface fill of the rest except the holes.
+// Every pixel of r outside the holes is written exactly once.
+void paint_nx_panel(Painter& painter, const Rect r, const Color frame, const Rect* holes, const size_t n) {
+    const auto& chrome = Theme::chrome();
+    const Color surface = chrome.surface;
+    const int x = r.left();
+    const int y = r.top();
+    const int w = r.width();
+    const int h = r.height();
+
+    painter.draw_frame(r, frame, true);
+    for (int i = 0; i < 4; ++i)
+        painter.fill_rectangle({(i & 1) ? x + w - 1 : x, (i & 2) ? y + h - 1 : y, 1, 1}, surface);
+    painter.draw_frame({x + 1, y + 1, w - 2, h - 2}, surface);
+    painter.draw_frame({x + 2, y + 2, w - 4, h - 4}, chrome.border);
+    fill_except(painter, {x + 3, y + 3, w - 6, h - 6}, holes, n, surface);
+}
+
 /* StatusTray ************************************************************/
 
 StatusTray::StatusTray(Point pos)
@@ -317,13 +530,19 @@ void StatusTray::paint(Painter&) {
 SystemStatusView::SystemStatusView(
     NavigationView& nav)
     : nav_(nav) {
+    // paint() fills the bar itself, so backdrop is not added. title_rule must
+    // stay the last child (see keep_rule_last()).
     add_children({
-        &backdrop,
         &button_back,
         &title,
         &button_title,
         &status_icons,
+        &title_rule,
     });
+    title_rule.set_parent_rect({0, UI_POS_HEIGHT(1) - 1, screen_width, 1});
+    title_rule_icons[0] = &button_converter;
+    title_rule_icons[1] = &toggle_mute;
+    title_rule_icons[2] = &toggle_speaker;
 
     rtc_battery_workaround();
 
@@ -334,6 +553,14 @@ SystemStatusView::SystemStatusView(
     if (pmem::should_use_sdcard_for_pmem()) {
         pmem::load_persistent_settings_from_file();
     }
+
+    // main() applied the theme from backup RAM; the SD copy may differ. Nothing
+    // built so far keeps a theme Style pointer (members here only copy colours,
+    // title gets its style below), so switching now leaves nothing dangling.
+    const uint8_t theme_id = pmem::ui_theme_id();
+    if (theme_id < Theme::MAX && theme_id != Theme::id())
+        Theme::SetTheme(static_cast<Theme::ThemeId>(theme_id));
+
     lcd_tuning_file::apply(pmem::config_lcd_ips() != lcd_ips_before);
 
     // configure CLKOUT per pmem setting
@@ -343,7 +570,7 @@ SystemStatusView::SystemStatusView(
     pmem::set_config_sdcard_high_speed_io(pmem::config_sdcard_high_speed_io(), false);
 
     button_back.id = -1;  // Special ID used by FocusManager
-    title.set_style(Theme::getInstance()->bg_dark);
+    title.set_style(Theme::title_style());
 
     button_back.on_select = [this](ImageButton&) {
         if (pmem::should_use_sdcard_for_pmem()) {
@@ -513,27 +740,21 @@ void SystemStatusView::refresh() {
             break;
     }
     button_clock_status.set_bitmap(clk_bitmap);
-    button_clock_status.set_foreground(pmem::clkout_enabled() ? *Theme::getInstance()->status_active : Theme::getInstance()->fg_light->foreground);
 
     // Antenna DC Bias
-    if (portapack::get_antenna_bias()) {
-        button_bias_tee.set_bitmap(&bitmap_icon_biast_on);
-        button_bias_tee.set_foreground(Theme::getInstance()->warning_dark->foreground);
-    } else {
-        button_bias_tee.set_bitmap(&bitmap_icon_biast_off);
-        button_bias_tee.set_foreground(Theme::getInstance()->fg_light->foreground);
-    }
+    button_bias_tee.set_bitmap(portapack::get_antenna_bias() ? &bitmap_icon_biast_on : &bitmap_icon_biast_off);
 
     // Converter
     button_converter.set_bitmap(pmem::config_updown_converter() ? &bitmap_icon_downconvert : &bitmap_icon_upconvert);
-    button_converter.set_foreground(pmem::config_converter() ? Theme::getInstance()->fg_red->foreground : Theme::getInstance()->fg_light->foreground);
 
+    // Icon colours are applied in paint(), which this triggers.
     set_dirty();
 }
 
 void SystemStatusView::set_back_enabled(bool new_value) {
     if (new_value) {
         add_child(&button_back);
+        keep_rule_last(*this, title_rule);
     } else {
         remove_child(&button_back);
     }
@@ -546,6 +767,7 @@ void SystemStatusView::set_back_hidden(bool new_value) {
 void SystemStatusView::set_title_image_enabled(bool new_value) {
     if (new_value) {
         add_child(&button_title);
+        keep_rule_last(*this, title_rule);
     } else {
         remove_child(&button_title);
     }
@@ -559,6 +781,33 @@ void SystemStatusView::set_title(const std::string new_value) {
         size_t max_len = (status_icons.parent_rect().left() - title.parent_rect().left()) / 8;
         title.set(truncate(new_value, max_len));
     }
+}
+
+void SystemStatusView::paint(Painter& painter) {
+    const auto& chrome = Theme::chrome();
+    const Color surface = chrome.surface;
+    const Color nav_color = tx_shown ? chrome.alert : chrome.text;
+
+    // All children are repainted right after this, so their colours are taken
+    // from the current state and theme here.
+    title.set_style(tx_shown ? Theme::surface_style(SurfaceText::Alert) : Theme::title_style());
+    set_colors(button_back, nav_color, surface);
+    set_colors(button_title, nav_color, surface);
+    set_colors(toggle_speaker, toggle_speaker.value() ? chrome.text : chrome.ok, surface);
+    set_colors(toggle_mute, toggle_mute.value() ? chrome.text : chrome.ok, surface);
+    set_colors(toggle_stealth, toggle_stealth.value() ? chrome.ok : chrome.text, surface);
+    set_colors(button_converter, pmem::config_converter() ? chrome.alert : chrome.text, surface);
+    set_colors(button_bias_tee, portapack::get_antenna_bias() ? chrome.alert : chrome.text, surface);
+    set_colors(button_clock_status, pmem::clkout_enabled() ? chrome.ok : chrome.text, surface);
+    set_colors(button_camera, chrome.text, surface);
+    set_colors(button_sleep, chrome.text, surface);
+
+    const Rect r = screen_rect();
+    if (title_rule.parent_rect().width() != r.width())
+        title_rule.set_parent_rect({0, r.height() - 1, r.width(), 1});
+
+    // The bottom row belongs to title_rule.
+    painter.fill_rectangle({r.left(), r.top(), r.width(), r.height() - 1}, surface);
 }
 
 void SystemStatusView::on_converter() {
@@ -694,25 +943,48 @@ void SystemStatusView::rtc_battery_workaround() {
 InformationView::InformationView(
     NavigationView& nav)
     : nav_(nav) {
-    add_children({&backdrop,
-                  &search_icon,
+    // paint() fills the bar itself, so backdrop is not added. info_rule is the
+    // last child so it is painted over the cells below it.
+    add_children({&search_icon,
                   &version,
-                  &ltime});
+                  &ltime,
+                  &info_rule});
+    info_rule.set_parent_rect({0, 0, screen_width, 1});
+    info_rule_icons[0] = &search_icon;
 
+    // InformationView exists once (SystemView member), so the file-scope
+    // version tone belongs to it.
 #if GCC_VERSION_MISMATCH
-    version.set_style(Theme::getInstance()->warning_dark);
-#else
-    version.set_style(Theme::getInstance()->bg_darker);
+    version_tone = SurfaceText::AccentBright;
 #endif
 
     if (firmware_checksum_error()) {
         version.set("FLASH ERR");
-        version.set_style(Theme::getInstance()->error_dark);
+        version_tone = SurfaceText::Alert;
     }
 
-    ltime.set_style(Theme::getInstance()->bg_darker);
+    // paint() re-applies these so they follow theme changes.
+    version.set_style(Theme::surface_style(version_tone));
+    ltime.set_style(Theme::surface_style(SurfaceText::Text));
     refresh();
     set_dirty();
+}
+
+void InformationView::paint(Painter& painter) {
+    const auto& chrome = Theme::chrome();
+
+    // All children are repainted right after this, so their colours are taken
+    // from the current theme here.
+    set_colors(search_icon, chrome.text, chrome.surface);
+    version.set_style(Theme::surface_style(version_tone));
+    ltime.set_style(Theme::surface_style(SurfaceText::Text));
+
+    const Rect r = screen_rect();
+    if (info_rule.parent_rect().width() != r.width())
+        info_rule.set_parent_rect({0, 0, r.width(), 1});
+
+    // The top row belongs to info_rule.
+    painter.fill_rectangle({r.left(), r.top() + 1, r.width(), r.height() - 1}, chrome.surface);
 }
 
 void InformationView::refresh() {
@@ -818,6 +1090,8 @@ void NavigationView::free_view() {
     // when a view is popped). Calling blur() here resets the focus_manager's
     // focus_widget pointer so focus can be called safely.
     this->blur();
+    if (view() == shown_modal)
+        shown_modal = nullptr;
     remove_child(view());
 }
 
@@ -829,7 +1103,11 @@ void NavigationView::update_view() {
     auto newSize = (is_top()) ? Size{size().width(), size().height() - 16} : size();  // if top(), then there is the info bar at the bottom, so leave space for it
     top_view->set_parent_rect({{0, 0}, newSize});
     focus();
-    set_dirty();
+    // A modal is never the top view, so it covers this whole view, and it
+    // paints every pixel of its rect itself: filling the background first
+    // would write the whole area twice.
+    if (top_view != shown_modal)
+        set_dirty();
 
     if (on_view_changed)
         on_view_changed(*top_view);
@@ -901,7 +1179,7 @@ void NavigationView::handle_autostart() {
 void add_apps(NavigationView& nav, BtnGridView& grid, app_location_t loc) {
     for (auto& app : NavigationView::appList) {
         if (app.menuLocation == loc) {
-            grid.add_item({app.displayName, app.iconColor, app.icon,
+            grid.add_item({app.displayName, app_icon_color(app.iconColor), app.icon,
                            [&nav, &app]() {
                             i2cdev::I2CDevManager::set_autoscan_interval(0); //if i navigate away from any menu, turn off autoscan
                             nav.push_view(app.viewFactory->produce(nav)); }},
@@ -1119,6 +1397,9 @@ SystemView::SystemView(
         this->status_view.set_title_image_enabled(this->navigation_view.is_top());
         this->status_view.set_title(new_view.title());
         this->status_view.set_dirty();
+        // The new view repaints over any notification entries below the title
+        // bar; they paint after it (child order), so redraw them on top.
+        dirty_children(this->notification_view);
     };
 
     navigation_view.push<SystemMenuView>();
@@ -1173,6 +1454,33 @@ void SystemView::toggle_overlay() {
 }
 
 void SystemView::paint_overlay() {
+    // Runs on every LCD frame sync, right before the widget tree is painted.
+    const bool tx = transmitter_model.is_enabled();
+    if (tx != tx_shown) {
+        tx_shown = tx;
+        status_view.set_dirty();
+    }
+
+    // A bar child repaints its full cell, rule row included, so redraw the
+    // rule after it in the same pass.
+    if (ui::is_dirty()) {
+        if (!status_view.hidden()) {
+            if (covered_by(notification_view, status_view.screen_rect())) {
+                // A notification hides the whole title bar: drop the bar's
+                // pending repaints (clock, battery, SD, title...) so nothing is
+                // drawn under it and it never has to be repainted on top. Closing
+                // a notification dirties the whole SystemView (see
+                // NotificationView::rearrange_notifications()), which repaints
+                // the bar from its current state.
+                clean_tree(status_view);
+            } else if (children_dirty(status_view, title_rule)) {
+                title_rule.set_dirty();
+            }
+        }
+        if (info_view.parent() != nullptr && children_dirty(info_view, info_rule))
+            info_rule.set_dirty();
+    }
+
     // Static variable to store the timestamp of the last update
     static systime_t last_update_time = 0;
 
@@ -1199,6 +1507,8 @@ void SystemView::set_app_fullscreen(bool fullscreen) {
     navigation_view.set_parent_rect(
         {{0, status_view_height},
          {parent_rect.width(), static_cast<Dim>(parent_rect.height() - status_view_height)}});
+    // Resizing repaints the navigation area over any notification entries.
+    dirty_children(notification_view);
 }
 
 /* ***********************************************************************/
@@ -1253,7 +1563,7 @@ void SplashScreenView::get_random_splash_file(std::filesystem::path& path) {
     }
 }
 
-void SplashScreenView::paint(Painter&) {
+void SplashScreenView::paint(Painter& painter) {
     set_clean();
     // if (!bmp_view.load_bmp(splash_dot_bmp)) { //--too slow drawing, bc of the more bmp format support, and up-> down drawing
     if (portapack::display.draw_bmp_from_sdcard_file({0, 0}, splash_dot_bmp)) return;
@@ -1262,13 +1572,12 @@ void SplashScreenView::paint(Painter&) {
     std::filesystem::path path{};
     get_random_splash_file(path);
     if (portapack::display.draw_bmp_from_sdcard_file({0, 0}, path)) return;
-    portapack::display.draw_bitmap({screen_width / 2 - ((bitmap_titlebar_image.size.width() * 3) / 2),
-                                    screen_height / 2},
-                                   bitmap_titlebar_image.size,
-                                   bitmap_titlebar_image.data,
-                                   Theme::getInstance()->bg_darkest->foreground,
-                                   Theme::getInstance()->bg_darkest->background, 3);
-    // ^ draw BMP HEX arr in firmware, note that the BMP HEX arr only cover the image part (instead of fill the screen with background, this position is located it in the center)
+
+    // No BMP available: draw the built-in boot screen in its finished state,
+    // inside this view so the title bar above stays intact.
+    const Rect area = screen_rect();
+    nx_splash::draw_background(painter, area);
+    nx_splash::draw_progress(painter, 100, area);
 }
 
 bool SplashScreenView::on_touch(const TouchEvent event) {
@@ -1360,25 +1669,78 @@ ModalMessageView::ModalMessageView(
     }
 }
 
+// Icon, message and buttons keep their original absolute positions; the panel
+// follows the view rect. Each pixel of the view is written once per repaint:
+// the title, icon and text cells are drawn here, the panel fill skips them and
+// the buttons, which paint their own rects right after this.
 void ModalMessageView::paint(Painter& painter) {
-    if (!compact) portapack::display.draw_bitmap({UI_POS_X_CENTER(6),
-                                                  UI_POS_Y(4)},
-                                                 bitmap_icon_utilities.size,
-                                                 bitmap_icon_utilities.data,
-                                                 Theme::getInstance()->bg_darkest->foreground,
-                                                 Theme::getInstance()->bg_darkest->background, 3);
+    const auto& chrome = Theme::chrome();
+    const bool is_error = (type_ == ABORT) || contains_nocase(title_, "error") || contains_nocase(title_, "fail");
+    const Color accent = is_error ? chrome.alert : chrome.accent;
+    const Color surface = chrome.surface;
+    const Rect r = screen_rect();
 
-    // Break lines.
-    auto lines = split_string(message_, '\n');
-    for (size_t i = 0; i < lines.size(); ++i) {
-        painter.draw_string(
-            {1 * 8, (Coord)(((compact) ? 8 * 3 : 120) + (i * 16))},
-            style(),
-            lines[i]);
+    constexpr int line_h = 16;
+    const int text_x = UI_POS_X(1);
+    // Text stays inside the panel (3px frame) and above the buttons.
+    const int text_right = r.right() - 3;
+    const size_t max_chars = (text_right > text_x) ? std::min<size_t>(48, (text_right - text_x) / 8) : 0;
+    int text_bottom = r.bottom() - 3;
+
+    Rect holes[20];
+    size_t n = 0;
+    for (const auto child : children()) {
+        if (!child->hidden() && n < 2) {
+            holes[n] = child->screen_rect();
+            text_bottom = std::min(text_bottom, holes[n].top());
+            ++n;
+        }
     }
+
+    if (!compact) {
+        // Gate header: accent label, dim tag ("TITLE // notice").
+        static constexpr std::string_view tags[]{" // notice", " // confirm", " // abort"};
+        int tag_index = 2;
+        if (type_ == INFO)
+            tag_index = 0;
+        else if (type_ == YESNO)
+            tag_index = 1;
+        const std::string_view tag = tags[tag_index];
+        const int title_y = r.top() + 8;
+        char label[48];
+        size_t len = 0;
+        for (; len < title_.size() && len < max_chars; ++len)
+            label[len] = ascii_upper(title_[len]);
+        int w = painter.draw_string({text_x, title_y}, font::fixed_8x16, accent, surface, {label, len});
+        w += painter.draw_string({text_x + w, title_y}, font::fixed_8x16, chrome.text_dim, surface, tag.substr(0, max_chars - len));
+        holes[n++] = {text_x, title_y, w, line_h};
+
+        const Point icon_pos{UI_POS_X_CENTER(6), UI_POS_Y(4)};
+        portapack::display.draw_bitmap(icon_pos,
+                                       bitmap_icon_utilities.size,
+                                       bitmap_icon_utilities.data,
+                                       accent,
+                                       surface, 3);
+        holes[n++] = {icon_pos, {bitmap_icon_utilities.size.width() * 3, bitmap_icon_utilities.size.height() * 3}};
+    }
+
+    // One line per '\n'-separated segment, without allocating.
+    std::string_view rest{message_};
+    for (int y = compact ? 8 * 3 : 120; y + line_h <= text_bottom && n < std::size(holes); y += line_h) {
+        const size_t end = rest.find('\n');
+        const int w = painter.draw_string({text_x, y}, font::fixed_8x16, chrome.text, surface, rest.substr(0, std::min(end, max_chars)));
+        holes[n++] = {text_x, y, w, line_h};
+        if (end == std::string_view::npos)
+            break;
+        rest.remove_prefix(end + 1);
+    }
+
+    paint_nx_panel(painter, r, accent, holes, n);
 }
 
 void ModalMessageView::focus() {
+    // update_view() skips the NavigationView background fill for this view.
+    shown_modal = this;
     if ((type_ == YESNO)) {
         button_yes.focus();
     } else {

@@ -219,6 +219,8 @@ class SystemStatusView : public View {
     void set_title_image_enabled(bool new_value);
     void set_title(const std::string new_value);
 
+    void paint(Painter& painter) override;
+
    private:
     static constexpr auto default_title = "";
     bool batt_was_inited = false;  // if the battery was off on tart, but later turned on.
@@ -355,6 +357,8 @@ class InformationView : public View {
 
     // Whole info bar is a touch target that opens the app search.
     bool on_touch(const TouchEvent event) override;
+
+    void paint(Painter& painter) override;
 
    private:
     // static constexpr auto version_string = "v1.4.4"; // This is commented out as we are now setting the version via ENV (VERSION_STRING=v1.0.0)

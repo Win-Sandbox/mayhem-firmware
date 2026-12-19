@@ -144,6 +144,10 @@ void TransmitterModel::disable() {
     rtc_time::signal_tick_second -= signal_token_tick_second;
 }
 
+bool TransmitterModel::is_enabled() const {
+    return enabled_;
+}
+
 void TransmitterModel::initialize() {
     settings_ = settings_t{};
 }

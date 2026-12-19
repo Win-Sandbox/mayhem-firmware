@@ -54,39 +54,35 @@ void MenuItemView::set_scroll_offset(size_t offset) {
 }
 
 void MenuItemView::paint(Painter& painter) {
-    if (!item) return;
-
     const auto rect = screen_rect();
-    const auto paint_style = (highlighted() && (parent()->has_focus() || keep_highlight)) ? style().invert() : style();
+    const auto& chrome = Theme::chrome();
 
-    const int char_width = paint_style.font.char_width();
-    const int line_height = paint_style.font.line_height();
+    const Font& text_font = style().font;
+    const int char_width = text_font.char_width();
+    const int line_height = text_font.line_height();
 
-    if (char_width == 0 || line_height == 0) return;
-
-    const int margin_x = char_width / 2;
-
-    ui::Color final_item_color = (highlighted() && (parent()->has_focus() || keep_highlight)) ? paint_style.foreground : item->color;
-    ui::Color final_bg_color = (highlighted() && (parent()->has_focus() || keep_highlight)) ? item->color : paint_style.background;
-
-    if (final_item_color.v == final_bg_color.v) final_item_color = paint_style.foreground;
-
-    painter.fill_rectangle(rect, final_bg_color);
-
-    Coord offset_x = 0;
-
-    if (item->bitmap) {
-        painter.draw_bitmap(
-            {rect.location().x() + 4, rect.location().y() + 4},
-            *item->bitmap,
-            final_item_color,
-            final_bg_color);
-        offset_x = 26;
-    } else {
-        offset_x = 0;
+    if (!item || char_width == 0 || line_height == 0) {
+        painter.fill_rectangle(rect, chrome.canvas);
+        return;
     }
 
-    Style text_style{.font = paint_style.font, .background = final_bg_color, .foreground = final_item_color};
+    const int margin_x = char_width / 2;
+    const bool active = highlighted() && (parent()->has_focus() || keep_highlight);
+
+    const Color bg_color = active ? chrome.elevated : chrome.canvas;
+    const Color text_color = active ? chrome.accent_bright : chrome.text;
+    const Color size_color = active ? chrome.accent_bright : chrome.text_dim;
+    Color icon_color = active ? chrome.accent_bright : item->color;
+
+    // Items may use the background colour as their own colour; keep the icon visible.
+    if (icon_color.v == bg_color.v) icon_color = text_color;
+
+    // Icon rows keep the label clear of the icon; plain rows clear of the focus bar plus a gap.
+    constexpr int bar_width = 3;
+    constexpr int bar_gap = 3;
+    const int offset_x = item->bitmap ? 26 : (bar_width + bar_gap);
+    const int text_x = rect.left() + offset_x;
+    const int text_y = rect.top() + (rect.height() - line_height) / 2;
 
     std::string_view full_text = item->text;
     std::string_view file_name = full_text;
@@ -98,42 +94,71 @@ void MenuItemView::paint(Painter& painter) {
         file_name = full_text.substr(0, tab_pos);
     }
 
-    int available_width_px = rect.width() - offset_x;
-    if (available_width_px <= 0) return;
-
-    size_t max_name_chars = available_width_px / char_width;
-    if (max_name_chars == 0) return;
-
-    if (!file_size_text.empty() && max_name_chars > file_size_text.length()) {
-        max_name_chars = max_name_chars - file_size_text.length() - 1;
-    }
-
-    if (max_name_chars == 0) return;
-
-    can_scroll = (file_name.length() > max_name_chars);
-
+    bool draw_text = false;
     std::string_view display_name = file_name;
-    if (file_name.length() > max_name_chars) {
-        if (highlighted()) {
-            size_t max_scroll = file_name.length() - max_name_chars;
-            size_t actual_offset = scroll_offset % (max_scroll + 1);
-            display_name = file_name.substr(actual_offset, max_name_chars);
-        } else {
-            display_name = file_name.substr(0, max_name_chars);
+
+    int available_width_px = rect.width() - offset_x;
+    if (available_width_px > 0) {
+        size_t max_name_chars = available_width_px / char_width;
+
+        if (!file_size_text.empty() && max_name_chars > file_size_text.length()) {
+            max_name_chars = max_name_chars - file_size_text.length() - 1;
+        }
+
+        if (max_name_chars > 0) {
+            draw_text = true;
+            can_scroll = (file_name.length() > max_name_chars);
+
+            if (file_name.length() > max_name_chars) {
+                if (highlighted()) {
+                    size_t max_scroll = file_name.length() - max_name_chars;
+                    size_t actual_offset = scroll_offset % (max_scroll + 1);
+                    display_name = file_name.substr(actual_offset, max_name_chars);
+                } else {
+                    display_name = file_name.substr(0, max_name_chars);
+                }
+            }
         }
     }
 
-    Coord text_y = rect.location().y() + (rect.height() - line_height) / 2;
+    // Escape sequences take no width, so only a plain name can be left out of the fill.
+    Rect name_rect{};
+    if (draw_text && display_name.find('\x1B') == std::string_view::npos) {
+        name_rect = {text_x, text_y, static_cast<int>(display_name.length()) * char_width, line_height};
+    }
 
-    painter.draw_string({rect.location().x() + offset_x, text_y}, text_style, display_name);
+    Rect body = rect;
+    if (active) {
+        painter.draw_hline({rect.left(), rect.top()}, rect.width(), chrome.accent);
+        painter.draw_hline({rect.left(), rect.bottom() - 1}, rect.width(), chrome.accent);
+
+        // Same 3px bar with and without icon; the label starts at offset_x >= bar_width + gap in both.
+        painter.fill_rectangle({rect.left(), rect.top() + 1, bar_width, rect.height() - 2}, chrome.accent);
+        body = {rect.left() + bar_width, rect.top() + 1, rect.width() - bar_width, rect.height() - 2};
+    }
+
+    painter.fill_rectangle_except(body, name_rect, bg_color);
+
+    if (item->bitmap) {
+        painter.draw_bitmap(
+            {rect.left() + 4, rect.top() + 4},
+            *item->bitmap,
+            icon_color,
+            bg_color);
+    }
+
+    if (!draw_text) return;
+
+    const Style text_style{.font = text_font, .background = bg_color, .foreground = text_color};
+    painter.draw_string({text_x, text_y}, text_style, display_name);
 
     if (!file_size_text.empty()) {
         int file_size_width = static_cast<int>(file_size_text.length()) * char_width;
         int file_size_x = rect.width() - file_size_width - margin_x;
 
-        // Csak akkor rajzoljuk ki, ha pozitív koordinátára esik és nem takarja el az ikont/nevet
         if (file_size_x > offset_x) {
-            painter.draw_string({rect.location().x() + static_cast<Coord>(file_size_x), text_y}, text_style, file_size_text);
+            const Style size_style{.font = text_font, .background = bg_color, .foreground = size_color};
+            painter.draw_string({rect.left() + file_size_x, text_y}, size_style, file_size_text);
         }
     }
 }
@@ -154,7 +179,8 @@ MenuView::MenuView(
 
     add_child(&arrow_more);
     arrow_more.set_focusable(false);
-    arrow_more.set_foreground(Theme::getInstance()->bg_darkest->background);
+    arrow_more.set_background(Theme::chrome().canvas);
+    arrow_more.set_foreground(Theme::chrome().canvas);
 }
 
 MenuView::~MenuView() {
@@ -204,14 +230,25 @@ void MenuView::increment_scroll() {
     }
 }
 
+void MenuView::paint(Painter& painter) {
+    // Item views are full width and fill their own rows; only the area below them is left.
+    const auto r = screen_rect();
+    const int rows_height = static_cast<int>(menu_item_views.size() * item_height);
+
+    if (rows_height < r.height()) {
+        painter.fill_rectangle_except(
+            {r.left(), r.top() + rows_height, r.width(), r.height() - rows_height},
+            arrow_more.screen_rect(),
+            Theme::chrome().canvas);
+    }
+}
+
 void MenuView::on_tick_second() {
-    if (more && blink)
-        arrow_more.set_foreground(Theme::getInstance()->bg_darkest->foreground);
-    else
-        arrow_more.set_foreground(Theme::getInstance()->bg_darkest->background);
+    // set_foreground() dirties the arrow; while there is nothing more it keeps the canvas colour it was last given.
+    if (more)
+        arrow_more.set_foreground(blink ? Theme::chrome().accent : Theme::chrome().canvas);
 
     blink = !blink;
-    arrow_more.set_dirty();
 
     increment_scroll();
 }
@@ -248,8 +285,10 @@ void MenuView::update_items() {
     if (menu_items.size() > displayed_max + offset) {
         more = true;
         blink = true;
-    } else
+    } else if (more) {
         more = false;
+        arrow_more.set_foreground(Theme::chrome().canvas);
+    }
 
     for (auto& item : menu_item_views) {
         if (i >= menu_items.size()) break;

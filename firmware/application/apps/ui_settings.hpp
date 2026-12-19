@@ -1005,6 +1005,7 @@ class SetThemeView : public View {
             {"Green", 3},
             {"Red", 4},
             {"Dark", 5},
+            {"Nextorix Amber", 6},
         },
         true};
 

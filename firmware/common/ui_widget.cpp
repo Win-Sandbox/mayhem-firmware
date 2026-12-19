@@ -56,6 +56,216 @@ bool is_dirty() {
     return ui_dirty;
 }
 
+namespace {
+
+// Fonts are fixed width: same numbers as Font::size_of() without copying the string.
+Size fixed_text_size(const Font& font, size_t length) {
+    return {static_cast<int>(length) * font.char_width(), length ? font.line_height() : 0};
+}
+
+// Glyphs Painter::draw_string() prints for `text`: an ESC and the byte after it print nothing.
+size_t printed_length(std::string_view text) {
+    size_t n = 0;
+    bool escape = false;
+    for (const char c : text) {
+        if (escape)
+            escape = false;
+        else if (c == '\x1B')
+            escape = true;
+        else
+            n++;
+    }
+    return n;
+}
+
+// Area that Painter::draw_string(p, font, ..., text) covers.
+Rect printed_rect(Point p, const Font& font, std::string_view text) {
+    const size_t n = printed_length(text);
+    return {p, {static_cast<int>(n) * font.char_width(), n ? font.line_height() : 0}};
+}
+
+// Apps mark TX/danger controls with the theme's red style.
+bool is_alert_color(Color c) {
+    return (c.v == Theme::chrome().alert.v) ||
+           (c.v == Theme::getInstance()->fg_red->foreground.v) ||
+           (c.v == Theme::getInstance()->error_dark->foreground.v);
+}
+
+Color accent_for(const Style& s) {
+    return is_alert_color(s.foreground) ? Theme::chrome().alert : Theme::chrome().accent;
+}
+
+// A widget has its own style when style() resolves to a different object than its parent's.
+bool has_own_style(const Widget& w) {
+    const Widget* const p = w.parent();
+    return p && (&w.style() != &p->style());
+}
+
+// Label colour of controls that paint their own fill: an explicitly set style keeps its
+// foreground (apps use it as a state flag), an inherited one gives the theme text colour.
+Color normal_foreground(const Widget& w) {
+    return has_own_style(w) ? w.style().foreground : Theme::chrome().text;
+}
+
+// Inactive controls (text_off, or the fg_dark style apps use for it) get a muted resting frame.
+bool is_inactive_color(Color c) {
+    return (c.v == Theme::chrome().text_off.v) || (c.v == Theme::getInstance()->fg_dark->foreground.v);
+}
+
+// Value style of a focused single-row field.
+Style focused_field_style(const Font& font) {
+    return {.font = font, .background = Theme::chrome().canvas, .foreground = Theme::chrome().accent};
+}
+
+// The first and last rows of every fixed_8x16 and fixed_5x8 glyph cell are blank.
+bool row_clears(int row, const Rect& content, bool text_cell) {
+    if (row < content.top() || row >= content.bottom()) return true;
+    return text_cell && (row == content.top() || row == content.bottom() - 1);
+}
+
+// True when a 1px frame on r does not touch the ink of `content`.
+bool frame_clears(const Rect& r, const Rect& content, bool text_cell) {
+    if (content.is_empty()) return true;
+    if (content.left() <= r.left() || content.right() >= r.right()) return false;
+    return row_clears(r.top(), content, text_cell) && row_clears(r.bottom() - 1, content, text_cell);
+}
+
+// True when a 2px left bar in `inner` keeps at least 1px clear of `content`.
+bool bar_clears(const Rect& inner, const Rect& content) {
+    return content.is_empty() || (content.left() >= inner.left() + 3);
+}
+
+// 1px marker line on the bottom row of r: focused single-row fields.
+void paint_underline(Painter& painter, const Rect& r, Color c) {
+    painter.draw_hline({r.left(), r.bottom() - 1}, r.width(), c);
+}
+
+// Area of r inside the optional 1px frame. A focused control also gets the 2px accent bar on the left
+// of that area (only where it keeps clear of the content cells a and b); what is left is returned.
+Rect focus_body(Painter& painter, const Rect& r, bool frame, bool focused, Color accent, const Rect& a, const Rect& b) {
+    const Rect inner = frame ? Rect{r.left() + 1, r.top() + 1, r.width() - 2, r.height() - 2} : r;
+    if (!focused || (inner.width() <= 2) || !bar_clears(inner, a) || !bar_clears(inner, b)) return inner;
+    painter.draw_focus_bar(inner, accent);
+    return {inner.left() + 2, inner.top(), inner.width() - 2, inner.height()};
+}
+
+// Resting frame colour of a button: accent when focused, muted for inactive labels.
+Color frame_color(bool focused, Color accent, Color label) {
+    return focused ? accent : (is_inactive_color(label) ? Theme::chrome().border_muted : Theme::chrome().border);
+}
+
+// Button and ButtonWithEncoder.
+void paint_text_button(Painter& painter, Widget& w, const std::string& text) {
+    const auto r = w.screen_rect();
+    const Style& s = w.style();
+    const auto& chrome = Theme::chrome();
+    const bool pressed = w.highlighted();
+    const bool focused = !pressed && w.has_focus();
+    const Color accent = accent_for(s);
+
+    Color fill, fg;
+    if (pressed) {
+        fill = accent;
+        fg = Color::black();
+    } else if (focused) {
+        // An explicit style colour can carry state (toggles, inactive buttons): keep it unless it
+        // would vanish on the fill. Focus shows through the fill, frame and bar.
+        fill = chrome.elevated;
+        fg = (has_own_style(w) && (s.foreground.v != fill.v)) ? s.foreground : chrome.accent_bright;
+    } else {
+        fill = chrome.surface;
+        fg = normal_foreground(w);
+    }
+
+    const Size label_size = fixed_text_size(s.font, text.length());
+    const Point label_pos{r.left() + (r.width() - label_size.width()) / 2, r.top() + (r.height() - label_size.height()) / 2};
+    const Rect label_cell = printed_rect(label_pos, s.font, text);
+
+    const bool frame = !pressed && (r.height() >= 12) && frame_clears(r, label_cell, true);
+    const Rect body = focus_body(painter, r, frame, focused, accent, label_cell, Rect{});
+    painter.fill_rectangle_except(body, label_cell, fill);
+
+    const Style label_style{.font = s.font, .background = fill, .foreground = fg};
+    painter.draw_string(label_pos, label_style, text);
+
+    // Drawn after the label: a 16px label only shares its blank first/last row with the frame.
+    if (frame) painter.draw_frame(r, frame_color(focused, accent, fg));
+}
+
+// Writes `value` as at least `width` zero-padded decimal digits; returns the new end.
+char* put_dec(char* p, uint32_t value, int width) {
+    char digits[10];
+    int n = 0;
+    do {
+        digits[n++] = static_cast<char>('0' + value % 10);
+        value /= 10;
+    } while (value != 0);
+    while (width-- > n) *p++ = '0';
+    while (n > 0) *p++ = digits[--n];
+    return p;
+}
+
+// LiveDateTime text into buf (at least 32 chars). Consumes one placeholder step when seconds are shown.
+size_t format_clock(char* buf, const rtc::RTC& dt, bool hide, bool date, bool seconds, uint16_t& init_delay) {
+    char* p = buf;
+    if (!hide) {
+        if (date) {
+            p = put_dec(p, dt.year(), 4);
+            *p++ = '-';
+            p = put_dec(p, dt.month(), 2);
+            *p++ = '-';
+            p = put_dec(p, dt.day(), 2);
+            *p++ = ' ';
+        } else {
+            for (int i = 0; i < 11; i++) *p++ = ' ';
+        }
+
+        p = put_dec(p, dt.hour(), 2);
+        *p++ = ':';
+        p = put_dec(p, dt.minute(), 2);
+
+        if (seconds) {
+            *p++ = ':';
+            if (init_delay == 0) {
+                p = put_dec(p, dt.second(), 2);
+            } else {
+                // Placeholder while the seconds are not updated
+                *p++ = 'X';
+                *p++ = 'X';
+                init_delay--;
+            }
+        }
+    }
+    return static_cast<size_t>(p - buf);
+}
+
+struct ConsoleKeyword {
+    const char* token;
+    size_t length;
+    bool ok;
+};
+
+constexpr ConsoleKeyword console_keywords[] = {
+    {"[OK]", 4, true},
+    {"[PASS]", 6, true},
+    {"[ERR]", 5, false},
+    {"[FAIL]", 6, false},
+    {"[TX]", 4, false},
+};
+
+// Length of the status keyword starting at `pos` (0 if none); its tint goes to `color`.
+size_t console_keyword(const std::string& text, size_t pos, Color& color) {
+    for (const auto& k : console_keywords) {
+        if (text.compare(pos, k.length, k.token) == 0) {
+            color = k.ok ? Theme::chrome().ok : Theme::chrome().alert;
+            return k.length;
+        }
+    }
+    return 0;
+}
+
+} /* namespace */
+
 /* Widget ****************************************************************/
 
 const std::vector<Widget*> Widget::no_children{};
@@ -383,6 +593,7 @@ Text::Text(
 }
 
 void Text::set(std::string_view value) {
+    if (std::string_view{text} == value) return;
     text = std::string{value};
     set_dirty();
 }
@@ -400,53 +611,70 @@ void Text::getWidgetName(std::string& result) {
 
 void Text::paint(Painter& painter) {
     const auto rect = screen_rect();
-    auto default_style = has_focus() ? style().invert() : style();
-    painter.fill_rectangle(rect, default_style.background);
+    const bool focused = has_focus();
+    const Style& s = style();
+    const Style default_style = focused ? focused_field_style(s.font) : s;
+    const bool underline = focused && (rect.height() >= 16);
+    // Glyphs are drawn first; only the pixels they leave uncovered are filled (rows above `bottom`).
+    const int bottom = rect.bottom() - (underline ? 1 : 0);
+    int filled_to = rect.top();
     const int char_width = default_style.font.char_width();
     const int line_height = default_style.font.line_height();
-    if (char_width == 0 || line_height == 0) return;
-    const size_t chars_per_line = rect.width() / char_width;
-    if (chars_per_line == 0) return;
-    size_t lines_capacity = rect.height() / line_height;
-    if (lines_capacity == 0) lines_capacity = 1;
-    auto text_view = std::string_view{text};
-    size_t current_offset = 0;
-    // Track the active text color across line breaks
-    Color active_color = default_style.foreground;
-    for (size_t line_idx = 0; line_idx < lines_capacity; ++line_idx) {
-        if (current_offset >= text_view.length()) break;
-        size_t scan_offset = current_offset;
-        size_t printable_count = 0;
-        Color next_color = active_color;  // This will hold the color state as we scan the current chunk
-        // Scan forward to find chunk length AND track color changes
-        while (scan_offset < text_view.length() && printable_count < chars_per_line) {
-            if (text_view[scan_offset] == '\x1B') {
-                scan_offset++;
-                if (scan_offset < text_view.length()) {
-                    uint8_t color_idx = text_view[scan_offset];
-                    // Mirror the logic from Painter::draw_string
-                    if (color_idx < std::size(term_colors)) {
-                        next_color = term_colors[color_idx];
-                    } else {
-                        next_color = active_color;
-                    }
+    const size_t chars_per_line = (char_width == 0) ? 0 : rect.width() / char_width;
+    if (line_height != 0 && chars_per_line != 0) {
+        size_t lines_capacity = rect.height() / line_height;
+        if (lines_capacity == 0) lines_capacity = 1;
+        auto text_view = std::string_view{text};
+        size_t current_offset = 0;
+        // Track the active text color across line breaks
+        Color active_color = default_style.foreground;
+        for (size_t line_idx = 0; line_idx < lines_capacity; ++line_idx) {
+            if (current_offset >= text_view.length()) break;
+            size_t scan_offset = current_offset;
+            size_t printable_count = 0;
+            Color next_color = active_color;  // This will hold the color state as we scan the current chunk
+            // Scan forward to find chunk length AND track color changes
+            while (scan_offset < text_view.length() && printable_count < chars_per_line) {
+                if (text_view[scan_offset] == '\x1B') {
                     scan_offset++;
+                    if (scan_offset < text_view.length()) {
+                        uint8_t color_idx = text_view[scan_offset];
+                        // Mirror the logic from Painter::draw_string
+                        if (color_idx < std::size(term_colors)) {
+                            next_color = term_colors[color_idx];
+                        } else {
+                            next_color = active_color;
+                        }
+                        scan_offset++;
+                    }
+                } else {
+                    scan_offset++;
+                    printable_count++;
                 }
-            } else {
-                scan_offset++;
-                printable_count++;
             }
+            size_t chunk_len = scan_offset - current_offset;
+            // Create a temporary style for this line, initialized with the carried-over color
+            Style line_style = {.font = default_style.font, .background = default_style.background, .foreground = active_color};
+            const int line_y = rect.top() + static_cast<int>(line_idx) * line_height;
+            const int drawn = painter.draw_string(
+                {rect.left(), line_y},
+                line_style,
+                text_view.substr(current_offset, chunk_len));
+            const int band = std::min(line_height, bottom - line_y);
+            if (band > 0 && drawn < rect.width()) {
+                painter.fill_rectangle({rect.left() + drawn, line_y, rect.width() - drawn, band}, default_style.background);
+            }
+            filled_to = line_y + line_height;
+            current_offset += chunk_len;
+            // Carry the final color state of this line into the start of the next line
+            active_color = next_color;
         }
-        size_t chunk_len = scan_offset - current_offset;
-        // Create a temporary style for this line, initialized with the carried-over color
-        Style line_style = {.font = default_style.font, .background = default_style.background, .foreground = active_color};
-        painter.draw_string(
-            rect.location() + Point(0, line_idx * line_height),
-            line_style,
-            text_view.substr(current_offset, chunk_len));
-        current_offset += chunk_len;
-        // Carry the final color state of this line into the start of the next line
-        active_color = next_color;
+    }
+    if (bottom > filled_to) {
+        painter.fill_rectangle({rect.left(), filled_to, rect.width(), bottom - filled_to}, default_style.background);
+    }
+    if (underline) {
+        paint_underline(painter, rect, accent_for(s));
     }
 }
 
@@ -505,30 +733,14 @@ void Labels::getWidgetName(std::string& result) {
 
 void LiveDateTime::on_tick_second() {
     rtc_time::now(datetime);
-    text = "";
-    if (!hide_clock) {
-        if (date_enabled) {
-            text = to_string_dec_uint(datetime.year(), 4, '0') + "-" +
-                   to_string_dec_uint(datetime.month(), 2, '0') + "-" +
-                   to_string_dec_uint(datetime.day(), 2, '0') + " ";
-        } else {
-            text = "           ";
-        }
+    // The seconds placeholder counts down two steps per tick (here and in format_clock()).
+    if (!hide_clock && seconds_enabled && init_delay > 0) init_delay--;
 
-        text = text + to_string_dec_uint(datetime.hour(), 2, '0') + ":" + to_string_dec_uint(datetime.minute(), 2, '0');
+    char buf[32];
+    const size_t length = format_clock(buf, datetime, hide_clock, date_enabled, seconds_enabled, init_delay);
+    if (std::string_view{buf, length} == std::string_view{text}) return;
 
-        if (seconds_enabled) {
-            text += ":";
-
-            if (init_delay == 0)
-                text += to_string_dec_uint(datetime.second(), 2, '0');
-            else {
-                // Placeholder while the seconds are not updated
-                text += "XX";
-                init_delay--;
-            }
-        }
-    }
+    text.assign(buf, length);
     set_dirty();
 }
 
@@ -546,16 +758,22 @@ LiveDateTime::~LiveDateTime() {
 
 void LiveDateTime::paint(Painter& painter) {
     const auto rect = screen_rect();
-    const auto s = style();
+    const Style& s = style();
 
-    on_tick_second();
+    // Before the first tick the text is still empty: format it once on the stack.
+    char buf[32];
+    std::string_view shown{text};
+    if (text.empty()) {
+        rtc_time::now(datetime);
+        shown = std::string_view{buf, format_clock(buf, datetime, hide_clock, date_enabled, seconds_enabled, init_delay)};
+    }
 
-    painter.fill_rectangle(rect, s.background);
+    painter.fill_rectangle_except(rect, printed_rect(rect.location(), s.font, shown), s.background);
 
     painter.draw_string(
         rect.location(),
         s,
-        text);
+        shown);
 }
 void LiveDateTime::set_hide_clock(bool new_value) {
     this->hide_clock = new_value;
@@ -663,12 +881,10 @@ void ProgressBar::set_max(const uint32_t max) {
 }
 
 void ProgressBar::set_value(const uint32_t value) {
-    if (value == _value) return;
+    const uint32_t clamped = (value > _max) ? _max : value;
+    if (clamped == _value) return;
 
-    if (value > _max)
-        _value = _max;
-    else
-        _value = value;
+    _value = clamped;
     set_dirty();
 }
 
@@ -680,19 +896,15 @@ void ProgressBar::getWidgetName(std::string& result) {
 }
 
 void ProgressBar::paint(Painter& painter) {
-    int v_scaled;
-
     const auto sr = screen_rect();
-    const auto s = style();
-    if (_max == 0) {
-        v_scaled = 0;
-    } else {
-        v_scaled = (sr.size().width() * (uint64_t)_value) / _max;
-    }
-    painter.fill_rectangle({sr.location(), {v_scaled, sr.size().height()}}, style().foreground);
-    painter.fill_rectangle({{sr.location().x() + v_scaled, sr.location().y()}, {sr.size().width() - v_scaled, sr.size().height()}}, s.background);
+    const auto& chrome = Theme::chrome();
+    // Apps colour some bars through set_style() (e.g. a beat indicator): keep that as the fill.
+    const Color on = has_own_style(*this) ? style().foreground : chrome.accent;
 
-    painter.draw_rectangle(sr, s.foreground);
+    painter.draw_frame(sr, chrome.border);
+    painter.draw_segmented_bar(
+        {sr.left() + 1, sr.top() + 1, sr.width() - 2, sr.height() - 2},
+        _value, _max, on, chrome.text_off, chrome.canvas, 4, 1);
 }
 
 /* ActivityDot ***********************************************************/
@@ -731,7 +943,7 @@ void Console::clear(bool clear_buffer = false) {
     if (!hidden() && drawn()) {
         display.fill_rectangle(
             screen_rect(),
-            Theme::getInstance()->bg_darkest->background);
+            Theme::chrome().canvas);
     }
 
     pos = {0, 0};
@@ -744,14 +956,20 @@ void Console::write(const std::string& message) {
         const Style& s = style();
         const Font& font = s.font;
         auto rect = screen_rect();
-        ui::Color pen_color = s.foreground;
+        const Color background = Theme::chrome().canvas;
+        const Color default_color = normal_foreground(*this);
+        ui::Color pen_color = default_color;
+        // Status keywords ([OK], [ERR], ...) are tinted; only within this call, no state is kept.
+        ui::Color tint_color{};
+        size_t tint_left = 0;
 
-        for (auto c : message) {
+        for (size_t i = 0; i < message.length(); i++) {
+            const char c = message[i];
             if (escape) {
                 if (c < std::size(term_colors))
                     pen_color = term_colors[(uint8_t)c];
                 else
-                    pen_color = s.foreground;
+                    pen_color = default_color;
                 escape = false;
             } else {
                 if (c == '\n') {
@@ -761,6 +979,9 @@ void Console::write(const std::string& message) {
                 } else if (c == '\x1B') {
                     escape = true;
                 } else {
+                    if (c == '[' && tint_left == 0)
+                        tint_left = console_keyword(message, i, tint_color);
+
                     auto glyph = font.glyph(c);
                     auto advance = glyph.advance();
                     // Would drawing next character be off the end? Newline.
@@ -770,8 +991,9 @@ void Console::write(const std::string& message) {
                     Point pos_glyph{
                         rect.left() + pos.x(),
                         display.scroll_area_y(pos.y())};
-                    display.draw_glyph(pos_glyph, glyph, pen_color, s.background);
+                    display.draw_glyph(pos_glyph, glyph, (tint_left > 0) ? tint_color : pen_color, background);
                     pos += {advance.x(), 0};
+                    if (tint_left > 0) tint_left--;
                 }
             }
         }
@@ -855,9 +1077,9 @@ void Console::crlf() {
         // Scroll off the "top" line.
         display.scroll(-line_height);
 
-        // Clear the new line at the "bottom".
+        // Clear the new line at the "bottom" (same colour as clear() and write()).
         Rect dirty{sr.left(), display.scroll_area_y(pos.y()), sr.width(), line_height};
-        display.fill_rectangle(dirty, s.background);
+        display.fill_rectangle(dirty, Theme::chrome().canvas);
     }
 }
 
@@ -909,61 +1131,30 @@ bool Checkbox::value() const {
 
 void Checkbox::paint(Painter& painter) {
     const auto r = screen_rect();
+    const Style& s = style();
+    const auto& chrome = Theme::chrome();
+    const bool focused = has_focus() || highlighted();
 
-    const auto paint_style = (has_focus() || highlighted()) ? style().invert() : style();
+    const int x = r.left();
+    const int y = r.top();
+    const int box = small_ ? 16 : 24;
+    const int label_gap = small_ ? 2 : 4;
+    const Rect inside{x + 1, y + 1, box - 2, box - 2};
 
-    const auto x = r.location().x();
-    const auto y = r.location().y();
-
-    const auto label_r = paint_style.font.size_of(text_);
-
-    if (!small_) {
-        painter.draw_rectangle({{r.location()}, {24, 24}}, style().foreground);
-
-        painter.fill_rectangle({x + 1, y + 1, 24 - 2, 24 - 2}, style().background);
-
-        // Highlight
-        painter.draw_rectangle({x + 2, y + 2, 24 - 4, 24 - 4}, paint_style.background);
-
-        if (value_ == true) {
-            // Check
-            portapack::display.draw_line({x + 2, y + 14}, {x + 6, y + 18}, Theme::getInstance()->fg_green->foreground);
-            portapack::display.draw_line({x + 6, y + 18}, {x + 20, y + 4}, Theme::getInstance()->fg_green->foreground);
-        } else {
-            // Cross
-            portapack::display.draw_line({x + 1, y + 1}, {x + 24 - 2, y + 24 - 2}, Theme::getInstance()->fg_red->foreground);
-            portapack::display.draw_line({x + 24 - 2, y + 1}, {x + 1, y + 24 - 2}, Theme::getInstance()->fg_red->foreground);
-        }
-
-        painter.draw_string(
-            {static_cast<Coord>(x + 24 + 4),
-             static_cast<Coord>(y + (24 - label_r.height()) / 2)},
-            paint_style,
-            text_);
+    painter.draw_frame({x, y, box, box}, focused ? chrome.accent : chrome.border);
+    if (value_) {
+        painter.draw_frame(inside, s.background);
+        painter.fill_rectangle({x + 2, y + 2, box - 4, box - 4}, chrome.ok);
     } else {
-        painter.draw_rectangle({{r.location()}, {16, 16}}, style().foreground);
-
-        painter.fill_rectangle({x + 1, y + 1, 16 - 2, 16 - 2}, style().background);
-
-        // Highlight
-        painter.draw_rectangle({x + 1, y + 1, 16 - 2, 16 - 2}, paint_style.background);
-
-        if (value_ == true) {
-            // Check
-            portapack::display.draw_line({x + 2, y + 8}, {x + 6, y + 12}, Theme::getInstance()->fg_green->foreground);
-            portapack::display.draw_line({x + 6, y + 12}, {x + 13, y + 5}, Theme::getInstance()->fg_green->foreground);
-        } else {
-            // Cross
-            portapack::display.draw_line({x + 1, y + 1}, {x + 16 - 2, y + 16 - 2}, Theme::getInstance()->fg_red->foreground);
-            portapack::display.draw_line({x + 16 - 2, y + 1}, {x + 1, y + 16 - 2}, Theme::getInstance()->fg_red->foreground);
-        }
-
-        painter.draw_string(
-            {static_cast<Coord>(x + 16 + 2),
-             static_cast<Coord>(y + (16 - label_r.height()) / 2)},
-            paint_style,
-            text_);
+        painter.fill_rectangle(inside, s.background);
     }
+
+    const Size label_size = fixed_text_size(s.font, text_.length());
+    const Style label_style{.font = s.font, .background = s.background, .foreground = focused ? chrome.accent_bright : s.foreground};
+    painter.draw_string(
+        {x + box + label_gap, y + (box - label_size.height()) / 2},
+        label_style,
+        text_);
 }
 
 bool Checkbox::on_key(const KeyEvent key) {
@@ -1028,32 +1219,7 @@ void Button::getWidgetName(std::string& result) {
 }
 
 void Button::paint(Painter& painter) {
-    Color bg, fg;
-    const auto r = screen_rect();
-
-    if (has_focus() || highlighted()) {
-        bg = style().foreground;
-        fg = Theme::getInstance()->bg_darkest->background;
-    } else {
-        bg = Theme::getInstance()->bg_medium->background;
-        fg = style().foreground;
-    }
-
-    const Style paint_style = {style().font, bg, fg};
-
-    painter.draw_rectangle({r.location(), {r.size().width(), 1}}, Theme::getInstance()->bg_light->background);
-    painter.draw_rectangle({r.location().x(), r.location().y() + r.size().height() - 1, r.size().width(), 1}, Theme::getInstance()->bg_dark->background);
-    painter.draw_rectangle({r.location().x() + r.size().width() - 1, r.location().y(), 1, r.size().height()}, Theme::getInstance()->bg_dark->background);
-
-    painter.fill_rectangle(
-        {r.location().x(), r.location().y() + 1, r.size().width() - 1, r.size().height() - 2},
-        paint_style.background);
-
-    const auto label_r = paint_style.font.size_of(text_);
-    painter.draw_string(
-        {r.location().x() + (r.size().width() - label_r.width()) / 2, r.location().y() + (r.size().height() - label_r.height()) / 2},
-        paint_style,
-        text_);
+    paint_text_button(painter, *this, text_);
 }
 
 void Button::on_focus() {
@@ -1181,32 +1347,7 @@ void ButtonWithEncoder::getWidgetName(std::string& result) {
 }
 
 void ButtonWithEncoder::paint(Painter& painter) {
-    Color bg, fg;
-    const auto r = screen_rect();
-
-    if (has_focus() || highlighted()) {
-        bg = style().foreground;
-        fg = Theme::getInstance()->bg_darkest->background;
-    } else {
-        bg = Theme::getInstance()->bg_medium->background;
-        fg = style().foreground;
-    }
-
-    const Style paint_style = {style().font, bg, fg};
-
-    painter.draw_rectangle({r.location(), {r.size().width(), 1}}, Theme::getInstance()->bg_light->background);
-    painter.draw_rectangle({r.location().x(), r.location().y() + r.size().height() - 1, r.size().width(), 1}, Theme::getInstance()->bg_dark->background);
-    painter.draw_rectangle({r.location().x() + r.size().width() - 1, r.location().y(), 1, r.size().height()}, Theme::getInstance()->bg_dark->background);
-
-    painter.fill_rectangle(
-        {r.location().x(), r.location().y() + 1, r.size().width() - 1, r.size().height() - 2},
-        paint_style.background);
-
-    const auto label_r = paint_style.font.size_of(text_);
-    painter.draw_string(
-        {r.location().x() + (r.size().width() - label_r.width()) / 2, r.location().y() + (r.size().height() - label_r.height()) / 2},
-        paint_style,
-        text_);
+    paint_text_button(painter, *this, text_);
 }
 
 void ButtonWithEncoder::on_focus() {
@@ -1379,20 +1520,41 @@ void NewButton::paint(Painter& painter) {
         return;
 
     const auto r = screen_rect();
-    const Style style = paint_style();
+    const Style btn_style = paint_style();
+    const Font& font = btn_style.font;
+    const auto& chrome = Theme::chrome();
+    const bool pressed = highlighted();
+    const bool focused = !pressed && has_focus();
+    const Color accent = accent_for(style());
 
-    painter.draw_rectangle({r.location(), {r.width(), 1}}, Theme::getInstance()->bg_light->background);
-    painter.draw_rectangle({r.left(), r.top() + r.height() - 1, r.width(), 1}, Theme::getInstance()->bg_dark->background);
-    painter.draw_rectangle({r.left() + r.width() - 1, r.top(), 1, r.height()}, Theme::getInstance()->bg_dark->background);
+    // At rest a label or icon that would match the fill falls back to the text colour.
+    const Color fill = btn_style.background;
+    Color label_color = btn_style.foreground;
+    if (!pressed && !focused && (label_color.v == fill.v)) label_color = chrome.text;
 
-    painter.fill_rectangle(
-        {r.left(), r.top() + 1, r.width() - 1, r.height() - 2},
-        style.background);
+    // Icon colours carry state (shift key, app identity): when focused only a neutral icon, or one
+    // that would vanish on the fill, takes the label colour of paint_style(); pressed always does.
+    const bool neutral_icon = (color_.v == chrome.text.v) || (color_.v == Theme::getInstance()->fg_light->foreground.v);
+    Color icon_color = color_;
+    if (pressed || (focused && (neutral_icon || color_.v == fill.v))) {
+        icon_color = btn_style.foreground;
+    } else if (!focused && (color_.v == fill.v)) {
+        icon_color = label_color;
+    }
 
+    // Truncated to the width without copying (fixed-width font).
+    std::string_view label{text_};
+    if (static_cast<int>(label.length()) * font.char_width() > r.width() - 2) {
+        label = label.substr(0, static_cast<size_t>((r.width() - 2) / font.char_width()));
+    }
+    const Size label_size = fixed_text_size(font, label.length());
+
+    Point bmp_pos{};
+    Point label_pos{};
     int y = r.top();
     if (vertical_center_) {
         const int bmp_h = bitmap_ ? bitmap_->size.height() : 0;
-        const int txt_h = !text_.empty() ? style.font.line_height() : 0;
+        const int txt_h = !text_.empty() ? font.line_height() : 0;
         int spacing = 0;
         if (bmp_h > 0 && txt_h > 0) {
             const int content_height = bmp_h + txt_h;
@@ -1403,64 +1565,65 @@ void NewButton::paint(Painter& painter) {
         y += (r.height() - total_height) / 2;
 
         if (bitmap_) {
-            Point bmp_pos = {r.left() + (r.width() / 2) - (bitmap_->size.width() / 2), y};
+            bmp_pos = {r.left() + (r.width() / 2) - (bitmap_->size.width() / 2), y};
             y += bitmap_->size.height();
-
-            painter.draw_bitmap(
-                bmp_pos,
-                *bitmap_,
-                color_,
-                style.background);
+            y += spacing;
         }
-
-        if (!text_.empty()) {
-            auto label_r = style.font.size_of(text_);
-            if (bitmap_) {
-                y += spacing;
-            }
-            if (label_r.width() > r.width() - 2) {
-                size_t max_chars = (r.width() - 2) / style.font.char_width();
-                std::string text_to_draw = text_.substr(0, max_chars);
-                label_r = style.font.size_of(text_to_draw);
-                painter.draw_string({r.left() + (r.width() - label_r.width()) / 2, y}, style, text_to_draw);
-            } else {
-                painter.draw_string({r.left() + (r.width() - label_r.width()) / 2, y}, style, text_);
-            }
-        }
+        label_pos = {r.left() + (r.width() - label_size.width()) / 2, y};
     } else {  // no valign
         if (bitmap_) {
-            Point bmp_pos = {r.left() + (r.width() / 2) - (bitmap_->size.width() / 2), r.top() + 6};
+            bmp_pos = {r.left() + (r.width() / 2) - (bitmap_->size.width() / 2), r.top() + 6};
             y += bitmap_->size.height() - 6;
-            painter.draw_bitmap(
-                bmp_pos,
-                *bitmap_,
-                color_,
-                style.background);
         }
-
-        if (!text_.empty()) {
-            auto label_r = style.font.size_of(text_);
-            if (label_r.width() > r.width() - 2) {
-                size_t max_chars = (r.width() - 2) / style.font.char_width();
-                std::string text_to_draw = text_.substr(0, max_chars);
-                label_r = style.font.size_of(text_to_draw);
-                painter.draw_string({r.left() + (r.width() - label_r.width()) / 2, y + (r.height() - label_r.height()) / 2}, style, text_to_draw);
-            } else {
-                painter.draw_string({r.left() + (r.width() - label_r.width()) / 2, y + (r.height() - label_r.height()) / 2}, style, text_);
-            }
-        }
+        label_pos = {r.left() + (r.width() - label_size.width()) / 2, y + (r.height() - label_size.height()) / 2};
     }
+
+    const Rect icon_cell = bitmap_ ? Rect{bmp_pos, bitmap_->size} : Rect{};
+    const Rect label_cell = printed_rect(label_pos, font, label);
+
+    const bool frame = !pressed && (r.height() >= 12) && frame_clears(r, icon_cell, false) && frame_clears(r, label_cell, true);
+    const Rect body = focus_body(painter, r, frame, focused, accent, icon_cell, label_cell);
+
+    if (!icon_cell.is_empty() && !label_cell.is_empty() && (icon_cell.bottom() <= label_cell.top())) {
+        // Icon above label: split the body between them so no pixel is filled and then drawn over.
+        const int split = std::min(std::max(icon_cell.bottom(), body.top()), body.bottom());
+        painter.fill_rectangle_except({body.left(), body.top(), body.width(), split - body.top()}, icon_cell, fill);
+        painter.fill_rectangle_except({body.left(), split, body.width(), body.bottom() - split}, label_cell, fill);
+    } else if (label_cell.is_empty()) {
+        painter.fill_rectangle_except(body, icon_cell, fill);
+    } else {
+        painter.fill_rectangle_except(body, label_cell, fill);
+    }
+
+    if (bitmap_) {
+        painter.draw_bitmap(
+            bmp_pos,
+            *bitmap_,
+            icon_color,
+            fill);
+    }
+
+    if (!label.empty()) {
+        painter.draw_string(label_pos, font, label_color, fill, label);
+    }
+
+    if (frame) painter.draw_frame(r, frame_color(focused, accent, label_color));
 }
 
 Style NewButton::paint_style() {
     MutableStyle s{style()};
+    const auto& chrome = Theme::chrome();
 
-    if (has_focus() || highlighted()) {
-        s.background = style().foreground;
-        s.foreground = Theme::getInstance()->bg_darkest->background;
+    if (highlighted()) {
+        s.background = accent_for(style());
+        s.foreground = Color::black();
+    } else if (has_focus()) {
+        s.background = chrome.elevated;
+        s.foreground = chrome.accent_bright;
     } else {
-        s.background = bg_color_;
-        s.foreground = style().foreground;
+        // The theme's default background means no caller-chosen colour: surface fill, like Button.
+        s.background = (bg_color_.v == Theme::getInstance()->bg_medium->background.v) ? chrome.surface : bg_color_;
+        s.foreground = normal_foreground(*this);
     }
 
     return s;
@@ -1560,12 +1723,28 @@ void Image::invert_colors() {
 void Image::paint(Painter& painter) {
     if (bitmap_) {
         // Code also handles ImageButton behavior.
-        const bool selected = (has_focus() || highlighted());
+        const auto& chrome = Theme::chrome();
+        // A magenta background is the bitmap transparency key: keep it transparent in every state.
+        const bool transparent = (background_.v == Color::magenta().v);
+        Color fg = foreground_;
+        Color bg = background_;
+        if (highlighted()) {
+            fg = transparent ? chrome.accent : Color::black();
+            if (!transparent) bg = chrome.accent;
+        } else if (has_focus()) {
+            if (transparent) {
+                fg = chrome.accent_bright;
+            } else {
+                // Inverse block in the icon's own colour, so state colours stay visible while focused.
+                bg = (foreground_.v == chrome.canvas.v) ? chrome.accent : foreground_;
+                fg = chrome.canvas;
+            }
+        }
         painter.draw_bitmap(
             screen_pos(),
             *bitmap_,
-            selected ? background_ : foreground_,
-            selected ? foreground_ : background_);
+            fg,
+            bg);
     }
 }
 
@@ -1766,11 +1945,13 @@ void ImageOptionsField::set_options(options_t new_options) {
 
 void ImageOptionsField::paint(Painter& painter) {
     const bool selected = (has_focus() || highlighted());
-    const auto paint_style = selected ? style().invert() : style();
+    const auto& chrome = Theme::chrome();
 
-    painter.draw_rectangle(
+    // The frame surrounds the bitmap drawn at +2,+2, so it extends 4px past the rect; callers size
+    // the rect to the bitmap, so it cannot move inside without moving the image.
+    painter.draw_frame(
         {screen_rect().location(), {screen_rect().size().width() + 4, screen_rect().size().height() + 4}},
-        paint_style.background);
+        selected ? chrome.accent : chrome.border);
 
     painter.draw_bitmap(
         {screen_pos().x() + 2, screen_pos().y() + 2},
@@ -1905,16 +2086,18 @@ void OptionsField::set_options(options_t new_options) {
 }
 
 void OptionsField::paint(Painter& painter) {
-    const auto paint_style = has_focus() ? style().invert() : style();
+    const Style& s = style();
+    const bool focused = has_focus();
+    const Style paint_style = focused ? focused_field_style(s.font) : s;
+    const Rect area{screen_rect().location(), {(int)length_ * 8, 16}};
 
-    painter.fill_rectangle({screen_rect().location(), {(int)length_ * 8, 16}}, Theme::getInstance()->bg_darkest->background);
-
+    std::string_view temp{};
+    Point draw_pos = area.location();
     if (selected_index() < options_.size()) {
-        std::string_view temp = selected_index_name();
+        temp = selected_index_name();
         if (temp.length() > length_)
             temp = temp.substr(0, length_);
 
-        Point draw_pos = screen_pos();
         if (centered_) {
             // 8 is because big font width is 8px
             // type is from: struct Point : constexpr int x() const
@@ -1923,11 +2106,21 @@ void OptionsField::paint(Painter& painter) {
             int x_offset = (available_width - text_width) / 2;
             draw_pos = {draw_pos.x() + x_offset, draw_pos.y()};
         }
+    }
 
+    // Covers the field cell except the focused underline row: value text first, the rest in canvas.
+    const Rect fill_area{area.left(), area.top(), area.width(), area.height() - (focused ? 1 : 0)};
+    painter.fill_rectangle_except(fill_area, printed_rect(draw_pos, paint_style.font, temp), Theme::chrome().canvas);
+
+    if (!temp.empty()) {
         painter.draw_string(
             draw_pos,
             paint_style,
             temp);
+    }
+
+    if (focused) {
+        paint_underline(painter, area, accent_for(s));
     }
 }
 
@@ -2036,7 +2229,9 @@ void TextEdit::char_delete() {
 
 void TextEdit::paint(Painter& painter) {
     auto rect = screen_rect();
-    auto text_style = has_focus() ? style().invert() : style();
+    const Style& s = style();
+    const bool focused = has_focus();
+    const Style text_style = focused ? focused_field_style(s.font) : s;
     auto offset = 0;
 
     // Does the string need to be shifted?
@@ -2056,7 +2251,8 @@ void TextEdit::paint(Painter& painter) {
     // Determine cursor position on screen (either the cursor position or the last char).
     int32_t cursor_x = char_width * (offset > 0 ? char_count_ - 1 : cursor_pos_);
     Point cursor_point{screen_pos().x() + cursor_x, screen_pos().y()};
-    auto cursor_style = text_style.invert();
+    // While focused the cursor is the active edit position: inverse block in the accent colour.
+    const Style cursor_style = focused ? Style{.font = s.font, .background = Theme::chrome().accent, .foreground = Color::black()} : text_style.invert();
 
     // Invert the cursor character when in overwrite mode.
     if (!insert_mode_ && (cursor_pos_) < text_.length())
@@ -2231,38 +2427,40 @@ bool BatteryIcon::on_touch(TouchEvent event) {
     return false;
 }
 void BatteryIcon::paint(Painter& painter) {
-    ui::Rect rect = screen_rect();                                                                                                                        // 10, 1 * 16
-    painter.fill_rectangle(rect, has_focus() || highlighted() ? Theme::getInstance()->fg_light->foreground : Theme::getInstance()->bg_dark->background);  // clear
-    ui::Color battColor = (charge_) ? Theme::getInstance()->fg_blue->foreground : Theme::getInstance()->fg_green->foreground;
-    if (batt_changed_) battColor = Theme::getInstance()->fg_orange->foreground;
+    const ui::Rect rect = screen_rect();  // 10, 1 * 16
+    const auto& chrome = Theme::chrome();
+    const bool focused = has_focus() || highlighted();
+    // Title-bar fill.
+    const Color bg = focused ? chrome.elevated : chrome.surface;
+    painter.fill_rectangle(rect, bg);  // clear
+    ui::Color battColor = charge_ ? chrome.ok : (focused ? chrome.accent_bright : chrome.text);
+    if (batt_changed_) battColor = chrome.accent;
     // batt body:
     painter.draw_vline({rect.left() + 1, rect.top() + 2}, rect.height() - 4, battColor);
     painter.draw_vline({rect.right() - 2, rect.top() + 2}, rect.height() - 4, battColor);
     painter.draw_hline({rect.left() + 1, rect.top() + 2}, rect.width() - 2, battColor);
     painter.draw_hline({rect.left() + 1, rect.bottom() - 2}, rect.width() - 2, battColor);
-    // batt cap:
-    painter.draw_hline({rect.left() + 3, rect.top() + 1}, rect.width() - 6, battColor);
-    painter.draw_hline({rect.left() + 3, 0}, rect.width() - 6, battColor);
+    // batt cap (top two rows of the widget):
+    painter.fill_rectangle({rect.left() + 3, rect.top(), rect.width() - 6, 2}, battColor);
     if (percent_ > 100) {  // error / unk
-        painter.draw_string({rect.left() + 2, rect.top() + 3}, font::fixed_5x8, Theme::getInstance()->bg_dark->foreground, Theme::getInstance()->bg_dark->background, "?");
+        painter.draw_string({rect.left() + 2, rect.top() + 3}, font::fixed_5x8, focused ? chrome.accent_bright : chrome.text, bg, "?");
         return;
     }
-    int8_t ppx = (rect.bottom() - 3) - (rect.top() + 2);                                // 11px max height to draw bars
-    int8_t ptd = (int8_t)((static_cast<float>(percent_) / 100.0f) * (float)ppx + 0.5);  // pixels to draw
-    int8_t pp = ppx - ptd;                                                              // pixels to start from
+    const int ppx = (rect.bottom() - 3) - (rect.top() + 2);  // 11px max height to draw bars
+    const int ptd = (percent_ * ppx * 2 + 100) / 200;        // pixels to draw, rounded half up
 
     if (!charge_) {
         if (percent_ >= 70)
-            battColor = Theme::getInstance()->fg_green->foreground;
+            battColor = chrome.text;
         else if (percent_ >= 40)
-            battColor = Theme::getInstance()->fg_orange->foreground;
+            battColor = chrome.accent;
         else
-            battColor = Theme::getInstance()->fg_red->foreground;
+            battColor = chrome.alert;
     }
-    if (batt_changed_) battColor = Theme::getInstance()->fg_orange->foreground;
-    // fill the bars
-    for (int y = pp; y < ppx; y++) {
-        painter.draw_hline({rect.left() + 2, rect.top() + 3 + y}, rect.width() - 4, battColor);
+    if (batt_changed_) battColor = chrome.accent;
+    // fill the bars, bottom up
+    if (ptd > 0) {
+        painter.fill_rectangle({rect.left() + 2, rect.top() + 3 + ppx - ptd, rect.width() - 4, ptd}, battColor);
     }
 }
 
@@ -2275,20 +2473,37 @@ BatteryTextField::BatteryTextField(Rect parent_rect, uint8_t percent)
 }
 
 void BatteryTextField::paint(Painter& painter) {
-    Color bg = has_focus() || highlighted() ? Theme::getInstance()->fg_light->foreground : Theme::getInstance()->bg_dark->background;
-    ui::Rect rect = screen_rect();     // 2 * 8, 1 * 16
-    painter.fill_rectangle(rect, bg);  // clear
-    std::string txt_batt = percent_ <= 100 ? to_string_dec_uint(percent_) : "UNK";
+    const auto& chrome = Theme::chrome();
+    const bool focused = has_focus() || highlighted();
+    // Title-bar fill.
+    const Color bg = focused ? chrome.elevated : chrome.surface;
+    const Color fg = focused ? chrome.accent_bright : chrome.text;
+    const ui::Rect rect = screen_rect();  // 2 * 8, 1 * 16
+    const Font& small_font = font::fixed_5x8;
+    const int line_height = small_font.line_height();
+
+    StringFormatBuffer buffer{};
+    std::string_view txt_batt{"UNK"};
+    if (percent_ <= 100) {
+        size_t length = 0;
+        const char* digits = to_string_dec_uint(percent_, buffer, length);
+        txt_batt = std::string_view{digits, length};
+    }
     int xdelta = 0;
     if (txt_batt.length() == 1)
         xdelta = 5;
     else if (txt_batt.length() == 2)
         xdelta = 2;
-    std::string post = " %";
+    std::string_view post{" %"};
     if (charge_) post = "+%";
     if (batt_changed_) post = "!%";
-    painter.draw_string({rect.left() + xdelta, rect.top()}, font::fixed_5x8, Theme::getInstance()->bg_dark->foreground, bg, txt_batt);
-    painter.draw_string({rect.left(), rect.top() + 8}, font::fixed_5x8, Theme::getInstance()->bg_dark->foreground, bg, post);
+
+    const Point top_pos{rect.left() + xdelta, rect.top()};
+    const Point bottom_pos{rect.left(), rect.top() + line_height};
+    painter.fill_rectangle_except({rect.left(), rect.top(), rect.width(), line_height}, printed_rect(top_pos, small_font, txt_batt), bg);
+    painter.fill_rectangle_except({rect.left(), rect.top() + line_height, rect.width(), rect.height() - line_height}, printed_rect(bottom_pos, small_font, post), bg);
+    painter.draw_string(top_pos, small_font, fg, bg, txt_batt);
+    painter.draw_string(bottom_pos, small_font, fg, bg, post);
 }
 
 void BatteryTextField::getAccessibilityText(std::string& result) {
@@ -2413,12 +2628,21 @@ void NumberField::set_step(const int32_t new_step) {
 void NumberField::paint(Painter& painter) {
     const auto text = to_string_dec_int(value_, length_, fill_char);
 
-    const auto paint_style = has_focus() ? style().invert() : style();
+    const Style& s = style();
+    const bool focused = has_focus();
+    const Style paint_style = focused ? focused_field_style(s.font) : s;
+    const Rect r = screen_rect();
 
     painter.draw_string(
-        screen_pos(),
+        r.location(),
         paint_style,
         text);
+
+    // This field paints no background, so the underline only goes where the value redraws it on blur.
+    const Rect cell = printed_rect(r.location(), s.font, text);
+    if (focused && (r.height() >= 16) && (cell.right() >= r.right()) && (cell.bottom() >= r.bottom())) {
+        paint_underline(painter, r, accent_for(s));
+    }
 }
 
 bool NumberField::on_key(const KeyEvent key) {
@@ -2533,11 +2757,13 @@ void FloatField::set_step(const float new_step) {
 
 void FloatField::paint(Painter& painter) {
     auto text = to_string_decimal(value_, precision);
-    const auto paint_style = has_focus() ? style().invert() : style();
+    const Style& s = style();
+    const bool focused = has_focus();
+    const Style paint_style = focused ? focused_field_style(s.font) : s;
     // clip to widget size
     const auto r = screen_rect();
-    auto label_r = style().font.size_of(text);
-    size_t max_chars = (r.width()) / style().font.char_width();
+    auto label_r = fixed_text_size(s.font, text.length());
+    size_t max_chars = (r.width()) / s.font.char_width();
     if (label_r.width() > r.width()) {
         text = text.substr(0, max_chars);
     }
@@ -2546,11 +2772,17 @@ void FloatField::paint(Painter& painter) {
         std::string filler(padneeded, fill_char);
         text = filler + text;
     }
-    painter.fill_rectangle(r, style().background);
+
+    const bool underline = focused && (r.height() >= 16);
+    const Rect area{r.left(), r.top(), r.width(), r.height() - (underline ? 1 : 0)};
+    painter.fill_rectangle_except(area, printed_rect(r.location(), s.font, text), paint_style.background);
     painter.draw_string(
-        screen_pos(),
+        r.location(),
         paint_style,
         text);
+    if (underline) {
+        paint_underline(painter, r, accent_for(s));
+    }
 }
 
 bool FloatField::on_key(const KeyEvent key) {
@@ -2742,31 +2974,38 @@ void SymField::getWidgetName(std::string& result) {
     result = "SymField";
 }
 void SymField::paint(Painter& painter) {
-    Point p = screen_pos();
+    const Rect r = screen_rect();
+    Point p = r.location();
+    const Style& s = style();
+    const auto& chrome = Theme::chrome();
+    const bool focused = has_focus();
+    const Color accent = accent_for(s);
 
     for (size_t n = 0; n < value_.length(); n++) {
         auto c = value_[n];
-        MutableStyle paint_style{style()};
+        MutableStyle paint_style{s};
 
         // Only highlight while focused.
-        if (has_focus()) {
-            if (explicit_edits_) {
-                // Invert the whole field on focus if explicit edits is enabled.
-                paint_style.invert();
-            } else if (n == selected_) {
-                // Otherwise only highlight the selected symbol.
-                paint_style.invert();
-            }
+        if (focused) {
+            // Focused: every character in accent on canvas; the one the encoder edits is an inverse block.
+            paint_style.background = chrome.canvas;
+            paint_style.foreground = chrome.accent;
 
-            if (editing_ && n == selected_) {
-                // Use 'bg_blue' style to indicate in editing mode.
-                paint_style.foreground = Theme::getInstance()->bg_darkest->foreground;
-                paint_style.background = Theme::getInstance()->fg_blue->foreground;
+            if ((n == selected_) && (editing_ || !explicit_edits_)) {
+                // The encoder changes this character (while editing, or whenever focused with implicit
+                // edits): inverse block.
+                paint_style.background = accent;
+                paint_style.foreground = Color::black();
             }
         }
 
         painter.draw_char(p, paint_style, c);
         p += {8, 0};
+    }
+
+    // Only when the glyph cells cover the bottom row, so redrawing on blur erases the underline.
+    if (focused && (r.height() >= 16) && (s.font.line_height() >= r.height()) && (s.font.char_width() >= 8)) {
+        paint_underline(painter, r, accent);
     }
 }
 
@@ -3216,6 +3455,7 @@ void GraphEq::set_theme(Color base_color_, Color peak_color_) {
 
 void GraphEq::update_audio_spectrum(const AudioSpectrum& spectrum) {
     const float bin_frequency_size = 48000.0f / 128;
+    bool changed = false;
 
     for (int bar = 0; bar < NUM_BARS; bar++) {
         float start_freq = FREQUENCY_BANDS[bar];
@@ -3266,13 +3506,15 @@ void GraphEq::update_audio_spectrum(const AudioSpectrum& spectrum) {
         float rise_speed = 0.8f;
         float fall_speed = 1.0f;
 
+        const ui::Dim previous_height = bar_heights[bar];
         if (target_height > bar_heights[bar]) {
             bar_heights[bar] = bar_heights[bar] * (1.0f - rise_speed) + target_height * rise_speed;
         } else {
             bar_heights[bar] = bar_heights[bar] * (1.0f - fall_speed) + target_height * fall_speed;
         }
+        if (bar_heights[bar] != previous_height) changed = true;
     }
-    set_dirty();
+    if (changed) set_dirty();
 }
 
 void GraphEq::paint(Painter& painter) {

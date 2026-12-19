@@ -52,6 +52,7 @@ using asahi_kasei::ak4951::AK4951;
 #include "string_format.hpp"
 #include "bitmap.hpp"
 #include "ui_widget.hpp"
+#include "ui_nx_splash.hpp"
 #include "i2cdevmanager.hpp"
 #include "battery.hpp"
 
@@ -435,14 +436,9 @@ static void set_cpu_clock_speed() {
 #endif
 }
 
-static void draw_splash_screen_icon(int16_t n, const ui::Bitmap& bitmap) {
+static void draw_splash_screen_progress(uint8_t percent) {
     ui::Painter painter;
-
-    painter.draw_bitmap(
-        {portapack::display.width() / 2 - 8 - 40 + (n * 20), portapack::display.height() / 2 - 8 + 40},
-        bitmap,
-        Theme::getInstance()->bg_darkest->foreground,
-        Theme::getInstance()->bg_darkest->background);
+    ui::nx_splash::draw_progress(painter, percent);
 }
 
 static bool is_portapack_present() {
@@ -499,18 +495,10 @@ static void initialize_boot_splash_screen() {
     ui::Painter painter;
     portapack::display.init();
 
-    painter.fill_rectangle(
-        {0, 0, portapack::display.width(), portapack::display.height()},
-        Theme::getInstance()->bg_darkest->background);
+    ui::nx_splash::draw_background(painter);
 
     chThdSleepMilliseconds(17);
     portapack::backlight()->on();
-
-    painter.draw_bitmap(
-        {portapack::display.width() / 2 - 40, portapack::display.height() / 2 - 8},
-        ui::bitmap_titlebar_image,
-        Theme::getInstance()->bg_darkest->foreground,
-        Theme::getInstance()->bg_darkest->background);
 }
 
 /* Clock scheme after exiting bootloader in SPIFI mode:
@@ -575,6 +563,7 @@ init_status_t init() {
 
     portapack::io.init();
     persistent_memory::cache::init();
+    Theme::SetTheme((Theme::ThemeId)persistent_memory::ui_theme_id());
 
     const auto switches_state = swizzled_switches() & (~(0xC0 | 0x80));
     bool lcd_fast_setup = switches_state == 0 && portapack::display.read_display_status();
@@ -612,7 +601,7 @@ init_status_t init() {
     touch_threshold = portapack::persistent_memory::touchscreen_threshold();
 
     if (lcd_fast_setup)
-        draw_splash_screen_icon(0, ui::bitmap_icon_memory);
+        draw_splash_screen_progress(20);
 
     usb_serial.initialize();
 
@@ -624,7 +613,7 @@ init_status_t init() {
         return init_status_t::INIT_NO_PORTAPACK;
 
     if (lcd_fast_setup)
-        draw_splash_screen_icon(1, ui::bitmap_icon_remote);
+        draw_splash_screen_progress(40);
 
     touch::adc::init();
     controls_init();
@@ -671,7 +660,7 @@ init_status_t init() {
     chThdSleepMilliseconds(10);
 
     if (lcd_fast_setup)
-        draw_splash_screen_icon(2, ui::bitmap_icon_sd);
+        draw_splash_screen_progress(60);
 
     init_status_t return_code = init_status_t::INIT_SUCCESS;
 
@@ -686,7 +675,7 @@ init_status_t init() {
 #endif
 
     if (lcd_fast_setup)
-        draw_splash_screen_icon(3, ui::bitmap_icon_hackrf);
+        draw_splash_screen_progress(80);
 
     chThdSleepMilliseconds(10);  // This delay seems to solve white noise audio issues
 
@@ -701,7 +690,7 @@ init_status_t init() {
     i2cdev::I2CDevManager::init();
 
     if (lcd_fast_setup)
-        draw_splash_screen_icon(4, ui::bitmap_icon_speaker);
+        draw_splash_screen_progress(100);
     else {
         portapack::display.init();
         portapack::backlight()->on();

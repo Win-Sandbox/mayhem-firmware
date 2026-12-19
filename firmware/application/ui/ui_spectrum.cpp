@@ -65,7 +65,7 @@ void AudioSpectrumView::paint(Painter& painter) {
         1, cursor_band_height};
     painter.fill_rectangle(
         r_cursor,
-        Color::red());
+        Theme::chrome().accent);
 }
 
 void AudioSpectrumView::on_audio_spectrum(const AudioSpectrum* spectrum) {
@@ -142,7 +142,7 @@ void FrequencyScale::paint(Painter& painter) {
             5, filter_band_height};
         painter.fill_rectangle(
             r_cursor,
-            Color::red());
+            Theme::chrome().accent);
     }
 }
 
@@ -157,9 +157,11 @@ void FrequencyScale::clear_background(Painter& painter, const Rect r) {
 
 void FrequencyScale::draw_frequency_ticks(Painter& painter, const Rect r) {
     const auto x_center = r.width() / 2;
+    const Color tick_color = Theme::chrome().border;
+    const Style label_style{style().font, style().background, Theme::chrome().text_dim};
 
     const Rect tick{r.left() + x_center, r.top(), 1, r.height()};
-    painter.fill_rectangle(tick, Theme::getInstance()->bg_darkest->foreground);
+    painter.fill_rectangle(tick, tick_color);
 
     constexpr int tick_count_max = 4;
     float rough_tick_interval = float(spectrum_sampling_rate) / tick_count_max;
@@ -187,13 +189,13 @@ void FrequencyScale::draw_frequency_ticks(Painter& painter, const Rect r) {
 
         const Coord offset_low = r.left() + x_center - pixel_offset;
         const Rect tick_low{offset_low, r.top(), 1, r.height()};
-        painter.fill_rectangle(tick_low, Theme::getInstance()->bg_darkest->foreground);
-        painter.draw_string({offset_low + 2, r.top()}, style(), label);
+        painter.fill_rectangle(tick_low, tick_color);
+        painter.draw_string({offset_low + 2, r.top()}, label_style, label);
 
         const Coord offset_high = r.left() + x_center + pixel_offset;
         const Rect tick_high{offset_high, r.top(), 1, r.height()};
-        painter.fill_rectangle(tick_high, Theme::getInstance()->bg_darkest->foreground);
-        painter.draw_string({offset_high - 2 - label_width, r.top()}, style(), label);
+        painter.fill_rectangle(tick_high, tick_color);
+        painter.draw_string({offset_high - 2 - label_width, r.top()}, label_style, label);
 
         tick_offset += tick_interval;
     }
@@ -242,7 +244,7 @@ void FrequencyScale::restore_tick_lines(
         if (x >= dirty.left() && x < dirty.right()) {
             painter.fill_rectangle(
                 {x, dirty.top(), 1, dirty.height()},
-                Theme::getInstance()->bg_darkest->foreground);
+                Theme::chrome().border);
         }
     };
 
@@ -284,7 +286,7 @@ void FrequencyScale::draw_filter_ranges(Painter& painter, const Rect r) {
                 x_high - x_low + trans * 2, filter_band_height};
             painter.fill_rectangle(
                 r_all,
-                Color::yellow());
+                Theme::chrome().border);
         }
 
         const Rect r_pass{
@@ -292,7 +294,7 @@ void FrequencyScale::draw_filter_ranges(Painter& painter, const Rect r) {
             x_high - x_low, filter_band_height};
         painter.fill_rectangle(
             r_pass,
-            Color::green());
+            Theme::chrome().ok);
     }
 }
 

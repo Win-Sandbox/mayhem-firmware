@@ -72,6 +72,9 @@ class TransmitterModel {
     void enable();
     void disable();
 
+    /* True between a successful enable() and the next disable(). Read-only. */
+    bool is_enabled() const;
+
     void initialize();
 
     void configure_from_app_settings(const app_settings::AppSettings& settings);

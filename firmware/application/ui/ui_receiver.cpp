@@ -103,18 +103,27 @@ void FrequencyField::getWidgetName(std::string& result) {
 
 void FrequencyField::paint(Painter& painter) {
     const auto str_value = to_string_short_freq(value_);
-    const auto paint_style = has_focus() ? style().invert() : style();
+    const std::string_view text{str_value};
+    const auto& chrome = Theme::chrome();
+    const auto p = screen_pos();
+    const bool focused = has_focus();
 
-    painter.draw_string(
-        screen_pos(),
-        paint_style,
-        str_value);
+    const Style value_style = focused ? Style{style().font, style().background, chrome.accent} : style();
 
-    // Highlight current digit in digit_mode.
-    if (digit_mode_) {
-        auto p = screen_pos();
-        p += {digit_ * char_width, 0};
-        painter.draw_char(p, *Theme::getInstance()->option_active, str_value[digit_]);
+    // Digit mode: the active digit is an inverse block, the rest keeps the value colour.
+    if (digit_mode_ && static_cast<size_t>(digit_) < text.length()) {
+        const Style digit_style{style().font, chrome.accent, Color::black()};
+        painter.draw_string(p, value_style, text.substr(0, digit_));
+        painter.draw_char(p + Point(digit_ * char_width, 0), digit_style, text[digit_]);
+        painter.draw_string(p + Point((digit_ + 1) * char_width, 0), value_style, text.substr(digit_ + 1));
+    } else {
+        painter.draw_string(p, value_style, text);
+    }
+
+    // Underline on the blank bottom row of the glyph cells, only under the text so a blurred repaint clears it.
+    if (focused) {
+        const int underline_width = std::min<int>(static_cast<int>(text.length()) * char_width, size().width());
+        painter.draw_hline(p + Point(0, char_height - 1), underline_width, chrome.accent);
     }
 }
 
@@ -436,15 +445,12 @@ void FrequencyKeypadView::draw_input_hint() {
 void FrequencyKeypadView::paint(Painter& painter) {
     View::paint(painter);
 
+    // View::paint() has just cleared the inactive underline; only the active one is drawn.
     const bool s = state == State::DigitMHz;
     painter.draw_hline(
-        {0, 36},
+        {s ? 0 : 5 * 8, 36},
         8 * 4,
-        s ? Color::white() : Color::black());
-    painter.draw_hline(
-        {5 * 8, 36},
-        8 * 4,
-        s ? Color::black() : Color::white());
+        Theme::chrome().accent);
 }
 
 void FrequencyKeypadView::update_text() {

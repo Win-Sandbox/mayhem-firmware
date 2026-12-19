@@ -51,6 +51,8 @@ class NotificationEntryView : public View {
     NotificationEntryView(const NotificationEntryView&) = delete;
     NotificationEntryView& operator=(const NotificationEntryView&) = delete;
 
+    void paint(Painter& painter) override;
+
     ui::Rectangle background{{1, 1, UI_POS_MAXWIDTH - 2, UI_POS_HEIGHT(3) - 2}, Theme::getInstance()->bg_darkest->background};
     ui::Rectangle border{{0, 0, UI_POS_MAXWIDTH, UI_POS_HEIGHT(3) + 1}, Theme::getInstance()->bg_light->background};
     ui::Text title_text{{UI_POS_X(0) + 1, UI_POS_Y(0) + 1, UI_POS_WIDTH_REMAINING(4) - 3, UI_POS_HEIGHT(1)}, ""};

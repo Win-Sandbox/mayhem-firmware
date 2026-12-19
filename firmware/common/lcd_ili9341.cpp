@@ -35,6 +35,7 @@ using namespace portapack;
 
 #include "portapack_persistent_memory.hpp"
 
+#include <algorithm>
 #include <complex>
 
 #include <cstring>
@@ -748,6 +749,20 @@ bool ILI9341::draw_bmp_from_sdcard_file(const ui::Point p, const std::filesystem
     return true;
 }
 
+namespace {
+
+/* Fills the inclusive box (xa, ya)-(xb, yb), xa <= xb and ya <= yb, keeping only
+ * on-screen pixels. Clipped in int so long off-screen spans cannot overflow Rect. */
+void fill_clipped(ILI9341& lcd, int xa, int ya, int xb, int yb, const ui::Color color) {
+    xa = std::max(xa, 0);
+    ya = std::max(ya, 0);
+    xb = std::min(xb, lcd.width() - 1);
+    yb = std::min(yb, lcd.height() - 1);
+    if (xa <= xb && ya <= yb) lcd.fill_rectangle({xa, ya, xb - xa + 1, yb - ya + 1}, color);
+}
+
+} /* namespace */
+
 void ILI9341::draw_line(const ui::Point start, const ui::Point end, const ui::Color color) {
     int x0 = start.x();
     int y0 = start.y();
@@ -758,19 +773,32 @@ void ILI9341::draw_line(const ui::Point start, const ui::Point end, const ui::Co
     int dy = std::abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
     int err = (dx > dy ? dx : -dy) / 2, e2;
 
+    /* Same Bresenham walk; points sharing a row or a column with the start of
+     * the current run (rx, ry) are emitted together as one fill. */
+    int rx = x0;
+    int ry = y0;
     for (;;) {
-        draw_pixel({static_cast<ui::Coord>(x0), static_cast<ui::Coord>(y0)}, color);
         if (x0 == x1 && y0 == y1) break;
         e2 = err;
+        int nx = x0;
+        int ny = y0;
         if (e2 > -dx) {
             err -= dy;
-            x0 += sx;
+            nx += sx;
         }
         if (e2 < dy) {
             err += dx;
-            y0 += sy;
+            ny += sy;
         }
+        if (nx != rx && ny != ry) {
+            fill_clipped(*this, std::min(rx, x0), std::min(ry, y0), std::max(rx, x0), std::max(ry, y0), color);
+            rx = nx;
+            ry = ny;
+        }
+        x0 = nx;
+        y0 = ny;
     }
+    fill_clipped(*this, std::min(rx, x0), std::min(ry, y0), std::max(rx, x0), std::max(ry, y0), color);
 }
 
 void ILI9341::fill_circle(
@@ -778,15 +806,25 @@ void ILI9341::fill_circle(
     const ui::Dim radius,
     const ui::Color foreground,
     const ui::Color background) {
-    const uint32_t radius2 = radius * radius;
-    for (int32_t y = -radius; y < radius; y++) {
-        const int32_t y2 = y * y;
-        for (int32_t x = -radius; x < radius; x++) {
-            const int32_t x2 = x * x;
-            const uint32_t d2 = x2 + y2;
-            const bool inside = d2 < radius2;
-            const auto color = inside ? foreground : background;
-            draw_pixel({x + center.x(), y + center.y()}, color);
+    /* Box [-radius, radius)^2, inside when x*x + y*y < radius*radius, drawn as row
+     * spans: on row y inside is |x| <= m, the largest m with m*m < radius2 - y*y. */
+    const int r = radius;
+    const int radius2 = r * r;
+    const int cx = center.x();
+    const int cy = center.y();
+    int m = -1;
+    for (int y = -r; y < r; y++) {
+        const int lim = radius2 - y * y;
+        while ((m + 1) * (m + 1) < lim) m++;
+        while (m >= 0 && m * m >= lim) m--;
+
+        const int py = cy + y;
+        if (m < 0) {
+            fill_clipped(*this, cx - r, py, cx + r - 1, py, background);
+        } else {
+            fill_clipped(*this, cx - r, py, cx - m - 1, py, background);
+            fill_clipped(*this, cx - m, py, cx + m, py, foreground);
+            fill_clipped(*this, cx + m + 1, py, cx + r - 1, py, background);
         }
     }
 }
@@ -833,7 +871,15 @@ void ILI9341::draw_bitmap(
             lcd_start_ram_write(p, size);
 
             const size_t count = size.width() * size.height();
-            for (size_t i = 0; i < count; i++) {
+            size_t i = 0;
+            for (; i + 8 <= count; i += 8) {
+                uint32_t bits = pixels[i >> 3];
+                for (size_t b = 0; b < 8; b++) {
+                    io.lcd_write_pixel((bits & 1U) ? foreground : background);
+                    bits >>= 1;
+                }
+            }
+            for (; i < count; i++) {
                 const auto pixel = pixels[i >> 3] & (1U << (i & 0x7));
                 io.lcd_write_pixel(pixel ? foreground : background);
             }

@@ -86,6 +86,22 @@ class Painter {
     void draw_hline(Point p, int width, Color c);
     void draw_vline(Point p, int height, Color c);
 
+    // 1px outline of r. With cut_corners the 4 corner pixels are left untouched.
+    void draw_frame(Rect r, Color c, bool cut_corners = false);
+
+    // Outer 1px frame on r, inner 1px frame on r inset by (1 + gap).
+    void draw_double_frame(Rect r, Color outer, Color inner, int gap = 1, bool cut_corners = false);
+
+    // Solid vertical bar `thickness` px wide on the left edge of r, inside r.
+    void draw_focus_bar(Rect r, Color c, int thickness = 2);
+
+    // Segmented bar filling all of r: blocks of block_w px separated by gap_w px.
+    // The first value*n_blocks/max blocks use `on`, the rest `off`, gaps use `gap`. max == 0 -> nothing lit.
+    void draw_segmented_bar(Rect r, uint32_t value, uint32_t max, Color on, Color off, Color gap, int block_w = 4, int gap_w = 1);
+
+    // Fill r except `hole` (hole is clamped to r; empty hole -> plain fill). At most 4 runs.
+    void fill_rectangle_except(Rect r, Rect hole, Color c);
+
    private:
     void paint_widget(Widget* w);
 };

@@ -47,28 +47,33 @@ void Tab::set(
 
 void Tab::paint(Painter& painter) {
     const auto rect = screen_rect();
-    const Color color = highlighted() ? Theme::getInstance()->bg_darkest->background : Theme::getInstance()->bg_medium->background;
+    const auto& chrome = Theme::chrome();
+    const bool selected = highlighted();
 
-    painter.fill_rectangle({rect.left(), rect.top(), rect.width() - 8, rect.height()}, color);
-
-    if (!highlighted())
-        painter.draw_hline({rect.left(), rect.top()}, rect.width() - 9, Theme::getInstance()->bg_light->background);
-
-    painter.draw_bitmap(
-        {rect.right() - 8, rect.top()},
-        bitmap_tab_edge,
-        color,
-        Theme::getInstance()->bg_dark->background);
+    // The edge facing the content is the bottom one: 2px for the selected tab, 1px otherwise.
+    const int line_height = selected ? 2 : 1;
+    const Color line_color = selected ? chrome.accent : chrome.border;
+    const Color fill_color = has_focus() ? chrome.elevated : chrome.surface;
+    const Color text_color = selected ? chrome.accent_bright : chrome.text_dim;
 
     auto text_point = rect.center() - Point(4, 0) - Point(text_.size() * 8 / 2, 16 / 2);
+    const Rect text_rect{text_point, {static_cast<int>(text_.size()) * 8, 16}};
+
+    painter.fill_rectangle_except(
+        {rect.left(), rect.top(), rect.width(), rect.height() - line_height},
+        text_rect,
+        fill_color);
+    painter.fill_rectangle(
+        {rect.left(), rect.bottom() - line_height, rect.width(), line_height},
+        line_color);
 
     painter.draw_string(
         text_point,
-        {ui::font::fixed_8x16, color, text_color_},
+        {ui::font::fixed_8x16, fill_color, text_color},
         text_);
 
     if (has_focus())
-        painter.draw_hline(text_point + Point(0, 16), text_.size() * 8, Theme::getInstance()->bg_darkest->foreground);
+        painter.draw_hline(text_point + Point(0, 16), text_.size() * 8, chrome.accent);
 }
 
 bool Tab::on_key(const KeyEvent key) {

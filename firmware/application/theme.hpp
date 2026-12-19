@@ -98,6 +98,34 @@ class ThemeDark : public ThemeTemplate {
     ThemeDark();
 };
 
+class ThemeNextorixAmber : public ThemeTemplate {
+   public:
+    ThemeNextorixAmber();
+};
+
+struct ThemeChrome {
+    Color canvas;
+    Color surface;
+    Color elevated;
+    Color accent;
+    Color accent_bright;
+    Color border;
+    Color border_muted;
+    Color ok;
+    Color alert;
+    Color text;
+    Color text_dim;
+    Color text_off;
+};
+
+enum class SurfaceText : uint8_t {
+    Text,
+    Dim,
+    Accent,
+    AccentBright,
+    Alert
+};
+
 class Theme {
    public:
     enum ThemeId {
@@ -107,6 +135,7 @@ class Theme {
         Green = 3,
         Red = 4,
         Dark = 5,
+        NextorixAmber = 6,
         MAX
     };
     static ThemeTemplate* getInstance();
@@ -114,6 +143,14 @@ class Theme {
     static void SetTheme(ThemeId theme);
     static ThemeTemplate* current;
     static void destroy();  // used from standalone app, to prevent memleak
+
+    static const ThemeChrome& chrome();  // palette of the active theme; always valid
+    static const Style* title_style();   // title bar text style; never null
+    static ThemeId id();
+
+    // 8x16, chrome surface background, chrome foreground for the tone; never null
+    static const Style* surface_style(SurfaceText tone);
+
    private:
 };
 

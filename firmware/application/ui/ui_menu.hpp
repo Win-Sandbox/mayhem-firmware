@@ -100,6 +100,7 @@ class MenuView : public View {
     bool set_highlighted(int32_t new_value);
     uint32_t highlighted_index() const;
 
+    void paint(Painter& painter) override;
     void set_parent_rect(const Rect new_parent_rect) override;
     void on_focus() override;
     void on_blur() override;

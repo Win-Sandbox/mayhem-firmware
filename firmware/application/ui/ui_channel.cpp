@@ -36,27 +36,28 @@ void Channel::paint(Painter& painter) {
     const range_t<int> x_max_range{0, r.width() - 1};
     const auto x_max = x_max_range.clip((max_db_ - db_min) * r.width() / db_delta);
 
-    const auto bar_style = (max_db_ >= overload_threshold_)
-                               ? Theme::getInstance()->fg_red
-                               : Theme::getInstance()->fg_blue;
+    const auto& chrome = Theme::chrome();
 
     const Rect r0{r.left(), r.top(), x_max, r.height()};
     painter.fill_rectangle(
         r0,
-        bar_style->foreground);
+        (max_db_ >= overload_threshold_) ? chrome.alert : chrome.ok);
 
     const Rect r1{r.left() + x_max, r.top(), 1, r.height()};
     painter.fill_rectangle(
         r1,
-        Theme::getInstance()->bg_darkest->foreground);
+        chrome.accent_bright);
 
     const Rect r2{r.left() + x_max + 1, r.top(), r.width() - (x_max + 1), r.height()};
     painter.fill_rectangle(
         r2,
-        Theme::getInstance()->fg_blue->background);
+        chrome.canvas);
 }
 
 void Channel::on_statistics_update(const ChannelStatistics& statistics) {
+    if (max_db_ == statistics.max_db)
+        return;
+
     max_db_ = statistics.max_db;
     set_dirty();
 }

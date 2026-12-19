@@ -38,28 +38,33 @@ void Audio::paint(Painter& painter) {
     const range_t<int> x_max_range{x_rms + 1, r.width()};
     const auto x_max = x_max_range.clip((max_db_ - db_min) * r.width() / db_delta);
 
+    const auto& chrome = Theme::chrome();
+
     const Rect r0{r.left(), r.top(), x_rms, r.height()};
     painter.fill_rectangle(
         r0,
-        Color::green());
+        chrome.ok);
 
     const Rect r1{r.left() + x_rms, r.top(), 1, r.height()};
     painter.fill_rectangle(
         r1,
-        Color::black());
+        chrome.canvas);
 
     const Rect r2{r.left() + x_rms + 1, r.top(), x_max - (x_rms + 1), r.height()};
     painter.fill_rectangle(
         r2,
-        Color::red());
+        chrome.alert);
 
     const Rect r3{r.left() + x_max, r.top(), r.width() - x_max, r.height()};
     painter.fill_rectangle(
         r3,
-        Color::black());
+        chrome.canvas);
 }
 
 void Audio::on_statistics_update(const AudioStatistics& statistics) {
+    if (rms_db_ == statistics.rms_db && max_db_ == statistics.max_db)
+        return;
+
     rms_db_ = statistics.rms_db;
     max_db_ = statistics.max_db;
     set_dirty();

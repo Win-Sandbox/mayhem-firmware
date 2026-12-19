@@ -78,16 +78,16 @@ class FileManBaseView : public View {
     };
 
     const std::vector<file_assoc_t> file_types = {
-        {u".TXT", &bitmap_icon_file_text, ui::Color::white()},
+        {u".TXT", &bitmap_icon_file_text, Theme::getInstance()->fg_light->foreground},
         {u".PNG", &bitmap_icon_file_image, ui::Color::green()},
         {u".BMP", &bitmap_icon_file_image, ui::Color::green()},
         {u".C8", &bitmap_icon_file_iq, ui::Color::dark_cyan()},
         {u".CU8", &bitmap_icon_file_iq, ui::Color::dark_cyan()},
         {u".C16", &bitmap_icon_file_iq, ui::Color::dark_cyan()},
         {u".WAV", &bitmap_icon_file_wav, ui::Color::dark_magenta()},
-        {u".PPL", &bitmap_icon_file_iq, ui::Color::white()},                  // Playlist/Replay
-        {u".REM", &bitmap_icon_remote, ui::Color::orange()},                  // Remote
-        {u"", &bitmap_icon_file, Theme::getInstance()->fg_light->foreground}  // NB: Must be last.
+        {u".PPL", &bitmap_icon_file_iq, Theme::getInstance()->fg_light->foreground},  // Playlist/Replay
+        {u".REM", &bitmap_icon_remote, ui::Color::orange()},                          // Remote
+        {u"", &bitmap_icon_file, Theme::getInstance()->fg_light->foreground}          // NB: Must be last.
     };
 
     std::filesystem::path get_selected_full_path() const;

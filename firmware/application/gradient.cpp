@@ -23,6 +23,7 @@
 
 #include "convert.hpp"
 #include "file_reader.hpp"
+#include "theme.hpp"
 namespace fs = std::filesystem;
 
 const std::filesystem::path default_gradient_file = u"waterfall.txt";
@@ -33,6 +34,14 @@ Gradient::Gradient() {
 
 void Gradient::set_default() {
     step(0, 0, 0, 0);
+    if (ui::Theme::id() == ui::Theme::NextorixAmber) {
+        step(48, 42, 18, 0);
+        step(104, 102, 48, 0);
+        step(176, 255, 140, 0);
+        step(224, 255, 213, 79);
+        step(255, 255, 248, 225);
+        return;
+    }
     step(86, 0, 0, 255);
     step(171, 0, 255, 0);
     step(255, 255, 0, 0);

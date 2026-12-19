@@ -6,24 +6,39 @@ extern ui::SystemView* system_view_ptr;
 
 namespace ui {
 
+// Defined in ui_navigation.cpp (shared with ModalMessageView): Nextorix
+// double-line panel on r, surface fill of its inside except the holes.
+void paint_nx_panel(Painter& painter, Rect r, Color frame, const Rect* holes, size_t n);
+
+namespace {
+
+// Outer frame, 1px gap, inner frame: content starts 3px inside the entry.
+constexpr int frame_inset = 3;
+
+}  // namespace
+
 NotificationEntryView::NotificationEntryView(NotificationEntry entry, NotificationView* notifhandler)
     : entry_(std::move(entry)), notifhandler_(notifhandler) {
-    add_children({&background, &border, &title_text, &message_text, &close_button});
-    border.set_outline(true);
+    // The frame is drawn by paint(); background/border stay unused members.
+    add_children({&title_text, &message_text, &close_button});
+    title_text.set_parent_rect({frame_inset, frame_inset, UI_POS_WIDTH_REMAINING(4) - 2 * frame_inset, UI_POS_HEIGHT(1)});
+    close_button.set_parent_rect({UI_POS_X_RIGHT(4) - frame_inset, frame_inset, UI_POS_WIDTH(4), UI_POS_HEIGHT(2)});
     if (entry_.icon != NOTIF_ICON_NONE) {
         add_child(&icon_image);
-        icon_image.set_parent_rect({UI_POS_X(0) + 2, UI_POS_Y(1), UI_POS_WIDTH(2), UI_POS_HEIGHT(1)});
-        message_text.set_parent_rect({UI_POS_X(2) + 2, UI_POS_Y(1), UI_POS_WIDTH_REMAINING(6) - 2, UI_POS_HEIGHT(2)});
+        icon_image.set_parent_rect({frame_inset, UI_POS_Y(1) + frame_inset, UI_POS_WIDTH(2), UI_POS_HEIGHT(1)});
+        icon_image.set_foreground(Theme::chrome().text);
+        icon_image.set_background(Theme::chrome().surface);
+        message_text.set_parent_rect({UI_POS_X(2) + 5, UI_POS_Y(1) + frame_inset, UI_POS_WIDTH_REMAINING(7), UI_POS_HEIGHT(2)});
         if (entry_.icon == NOTIF_ICON_MESSAGE) {
             icon_image.set_bitmap(&bitmap_icon_pocsag);
         }
 
     } else {
-        message_text.set_parent_rect({UI_POS_X(1), UI_POS_Y(1), UI_POS_WIDTH_REMAINING(5) - 1, UI_POS_HEIGHT(2)});
+        message_text.set_parent_rect({UI_POS_X(1), UI_POS_Y(1) + frame_inset, UI_POS_WIDTH_REMAINING(5) - frame_inset, UI_POS_HEIGHT(2)});
     }
-    title_text.set_style(Theme::getInstance()->bg_dark);
+    title_text.set_style(Theme::surface_style(SurfaceText::Accent));
     title_text.set(entry_.title);
-    message_text.set_style(Theme::getInstance()->bg_darkest);
+    message_text.set_style(Theme::surface_style(SurfaceText::Text));
     message_text.set(entry_.message);
 
     close_button.on_select = [this](Button&) {
@@ -39,6 +54,21 @@ NotificationEntryView::NotificationEntryView(NotificationEntry entry, Notificati
         }
     };
     title_text.on_select = message_text.on_select;
+}
+
+void NotificationEntryView::paint(Painter& painter) {
+    const auto& chrome = Theme::chrome();
+    // Children are repainted right after this; take their colours from the
+    // current theme.
+    title_text.set_style(Theme::surface_style(SurfaceText::Accent));
+    message_text.set_style(Theme::surface_style(SurfaceText::Text));
+    icon_image.set_foreground(chrome.text);
+    icon_image.set_background(chrome.surface);
+
+    // The children paint all of their rects (the icon only when it has a
+    // bitmap), so the panel fill skips them: each pixel is written once.
+    const Rect holes[]{title_text.screen_rect(), message_text.screen_rect(), close_button.screen_rect(), icon_image.screen_rect()};
+    paint_nx_panel(painter, screen_rect(), chrome.accent, holes, (entry_.icon == NOTIF_ICON_MESSAGE) ? 4 : 3);
 }
 
 NotificationView::NotificationView(NavigationView& nav)
@@ -74,7 +104,7 @@ void NotificationView::rearrange_notifications() {
         remove_child(children().back());
     }
 
-    const int entry_height = UI_POS_HEIGHT(3) + 1;
+    const int entry_height = UI_POS_HEIGHT(3) + 2 * frame_inset;
     int index = 0;
 
     for (auto& view_ptr : notification_views_) {
@@ -86,9 +116,10 @@ void NotificationView::rearrange_notifications() {
         index++;
     }
 
-    set_parent_rect({UI_POS_X(0), UI_POS_Y(0), UI_POS_MAXWIDTH, (Coord)(notification_views_.size() * entry_height)});
-    set_dirty();
+    // Same count: the rect is unchanged and the re-added entries, already dirty,
+    // repaint all of it, so this view's own background fill is skipped.
     if (count != children().size()) {
+        set_parent_rect({UI_POS_X(0), UI_POS_Y(0), UI_POS_MAXWIDTH, (Coord)(notification_views_.size() * entry_height)});
         // refresh screen!!!
         system_view_ptr->set_dirty();
     }

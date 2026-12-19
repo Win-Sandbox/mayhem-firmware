@@ -197,6 +197,7 @@ class IO {
 
     void lcd_write_pixels_unrolled8(ui::Color pixel, size_t n) {
         auto v = pixel.v;
+        size_t rem = n & 7;
         n >>= 3;
         while (n--) {
             lcd_write_data(v);
@@ -206,6 +207,9 @@ class IO {
             lcd_write_data(v);
             lcd_write_data(v);
             lcd_write_data(v);
+            lcd_write_data(v);
+        }
+        while (rem--) {
             lcd_write_data(v);
         }
     }

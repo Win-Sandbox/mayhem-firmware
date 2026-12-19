@@ -227,7 +227,7 @@ void BtnGridView::update_items() {
             item->hidden(false);
             item->set_text(menu_items[i + offset].text);
             item->set_bitmap(menu_items[i + offset].bitmap);
-            item->set_color(menu_items[i + offset].color);
+            item->set_color(menu_items[i + offset].color.v == bg_color.v ? Theme::chrome().text : menu_items[i + offset].color);
             item->set_bg_color(bg_color);
             item->on_select = menu_items[i + offset].on_select;
             item->set_dirty();

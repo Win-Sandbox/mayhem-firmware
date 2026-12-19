@@ -128,15 +128,18 @@ void AlphanumView::refresh_keys() {
         n++;
     }
 
+    // Shift state as icon colour, dimmest = off, strongest = locked. Focus never recolours the
+    // shift/lock icons; the off icon follows NewButton's neutral-colour rule for the active theme.
+    const auto& chrome = Theme::chrome();
     switch (shift_mode) {
         case ShiftMode::None:
-            button_shift.set_color(Theme::getInstance()->bg_dark->background);
+            button_shift.set_color(chrome.text_dim);
             break;
         case ShiftMode::Shift:
-            button_shift.set_color(Theme::getInstance()->bg_darkest->background);
+            button_shift.set_color(chrome.ok);
             break;
         case ShiftMode::ShiftLock:
-            button_shift.set_color(Theme::getInstance()->fg_blue->foreground);
+            button_shift.set_color(chrome.accent);
             break;
     }
 }

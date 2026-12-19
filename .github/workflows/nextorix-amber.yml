@@ -1,0 +1,195 @@
+name: Nextorix Amber H4 QA
+
+on:
+  push:
+    branches: [qa/nextorix-amber]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BASE: b0aff07d7b19c2adab2d67a45622c9d1e3bb1236
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [baseline, amber]
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.revision == 'baseline' && env.BASE || github.sha }}
+          submodules: recursive
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Prepare Linux build and pinned compiler
+        run: |
+          set -euo pipefail
+          find firmware tools hackrf -type f \( -name '*.py' -o -name '*.sh' \) -exec sed -i 's/\r$//' {} + -exec chmod +x {} +
+          chmod +x tools/clang-format-bin/18.1.8/linux-x86_64/clang-format
+          sudo apt-get update
+          sudo apt-get install -y cmake make dfu-util lz4 python3-yaml python3-setuptools
+          cd "$RUNNER_TEMP"
+          curl -fLsS --retry 3 -o arm.tar.bz2 https://armkeil.blob.core.windows.net/developer/Files/downloads/gnu-rm/9-2019q4/gcc-arm-none-eabi-9-2019-q4-major-x86_64-linux.tar.bz2
+          echo 'bcd840f839d5bf49279638e9f67890b2ef3a7c9c7a9b25271e83ec4ff41d177a  arm.tar.bz2' | sha256sum -c -
+          mkdir arm
+          tar -xjf arm.tar.bz2 --strip-components=1 -C arm
+          echo "$RUNNER_TEMP/arm/bin" >> "$GITHUB_PATH"
+          echo "VERSION_STRING=nextorix-amber-$(TZ=Asia/Taipei date +%y%m%d)-$(git -C "$GITHUB_WORKSPACE" rev-parse --short=8 HEAD)" >> "$GITHUB_ENV"
+      - name: Build HackRF One firmware and all Tier 0 apps
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "$VERSION_STRING" | tee build.log
+          arm-none-eabi-gcc --version | tee -a build.log
+          test "$(arm-none-eabi-gcc -dumpfullversion)" = 9.2.1
+          cmake -S . -B build -DFLASH_MB_LIMIT_SIZE=1 2>&1 | tee -a build.log
+          cmake --build build --target firmware --parallel "$(nproc)" 2>&1 | tee -a build.log
+      - name: Collect linker evidence
+        if: always()
+        run: |
+          mkdir -p evidence
+          if test -f build.log; then cp build.log evidence/; fi
+          cd build/firmware/application
+          cp application.map "$GITHUB_WORKSPACE/evidence/"
+          if test -f application.elf; then
+            cp application.elf "$GITHUB_WORKSPACE/evidence/"
+            arm-none-eabi-size -A application.elf | tee "$GITHUB_WORKSPACE/evidence/size.txt"
+            arm-none-eabi-nm -S --size-sort -C application.elf > "$GITHUB_WORKSPACE/evidence/nm.txt"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.revision }}-evidence
+          path: evidence/
+      - name: Check changed C++ sources
+        if: matrix.revision == 'amber' && !cancelled()
+        run: |
+          git diff --name-only -z --diff-filter=ACMR "$BASE" HEAD -- '*.cpp' '*.hpp' |
+            xargs -0 -r tools/clang-format.sh --dry-run --Werror --style=file --
+      - name: Check Flash budget, headers, app set and checksums
+        if: matrix.revision == 'amber'
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, re, struct, sys
+          from pathlib import Path
+          sys.path.insert(0, 'firmware/tools')
+          from external_app_info import read_external_app_sections
+
+          fw = Path('build/firmware')
+          app = fw / 'application'
+          log = Path('build.log').read_text(errors='replace')
+          space = int(re.findall(r'Space remaining in flash ROM:\s+(\d+) bytes', log)[-1])
+          if space < 4096 or 'references external app address' in log:
+              sys.exit('Flash reserve below 4096 bytes or invalid external reference')
+          expected = {s.removeprefix('.external_app_') for s in read_external_app_sections(app)}
+          actual = {p.stem for p in app.glob('*.ppma')}
+          if not expected or actual != expected:
+              sys.exit(f'Missing {expected - actual}, extra {actual - expected}')
+
+          def checked(path):
+              data = path.read_bytes()
+              if len(data) < 88 or len(data) % 4 or sum(x for x, in struct.iter_unpack('<I', data)) & 0xffffffff:
+                  sys.exit(f'Invalid size or checksum in {path}')
+              return data
+
+          version = os.environ['VERSION_STRING'].encode()
+          image = checked(fw / 'portapack-mayhem-firmware.bin')
+          if len(image) != 1048576 or image[1024:1032] != b'HACKRFFW' or version not in image[1024:1088]:
+              sys.exit('Unexpected firmware length or version header')
+          tag = int(hashlib.md5(version + b'\n').hexdigest()[:8], 16)
+          for path in sorted(app.glob('*.ppma')):
+              if struct.unpack_from('<II', checked(path), 8) != (3, tag):
+                  sys.exit(f'Wrong app version in {path}')
+          print(f'{len(actual)} apps verified, tag {tag:08x}, reserve {space} bytes')
+          PY
+          mkdir -p h4/{FIRMWARE,APPS,WATERFALLS}
+          cp build/firmware/portapack-mayhem-firmware.bin h4/FIRMWARE/
+          cp build/firmware/application/*.ppma h4/APPS/
+          cp sdcard/WATERFALLS/nextorix_amber.txt h4/WATERFALLS/
+          cd h4
+          sha256sum FIRMWARE/* APPS/* WATERFALLS/* > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: matrix.revision == 'amber'
+        with:
+          name: H4-${{ env.VERSION_STRING }}
+          path: h4/
+          if-no-files-found: error
+
+  compare:
+    needs: build
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*-evidence'
+      - name: Compare retained sections and largest increases
+        shell: python
+        run: |
+          import os, re
+          from collections import Counter
+          from pathlib import Path
+
+          def read(folder):
+              root = Path(folder + '-evidence')
+              sections, objects, symbols = Counter(), Counter(), Counter()
+              log = (root / 'build.log').read_text(errors='replace')
+              match = re.search(r'Space remaining in flash ROM:\s+(\d+) bytes', log)
+              if match:
+                  sections['Flash free'] = int(match[1])
+              overflow = re.search(r'SPI flash image size of (\d+) exceeds device size of (\d+)', log)
+              if overflow:
+                  sections['Flash free'] = int(overflow[2]) - int(overflow[1])
+              size = root / 'size.txt'
+              if size.exists():
+                  for name, length in re.findall(r'^(\.text|\.data|\.bss)\s+(\d+)', size.read_text(), re.M):
+                      sections[name] = int(length)
+                  sections['Static SRAM'] = sections['.data'] + sections['.bss']
+              text = (root / 'application.map').read_text(errors='replace').split('Linker script and memory map')[-1]
+              # GNU ld wraps long input section names onto a separate line.
+              text = re.sub(r'^( \.\S+)\n +0x', r'\1 0x', text, flags=re.M)
+              output = ''
+              for line in text.splitlines():
+                  if line and not line[0].isspace():
+                      output = line.split()[0]
+                  if output not in ('.text', '.data', 'startup', 'constructors', 'destructors', '.ARM.exidx', '.ARM.extab'):
+                      continue
+                  item = re.match(r' (\S+)\s+0x\w+\s+(0x\w+)\s+(.+)', line)
+                  if item:
+                      name, length, obj = item.groups()
+                      length = int(length, 16)
+                      obj = re.sub(r'/tmp/\w+\.ltrans', 'LTO.ltrans', obj)
+                      objects[obj] += length
+                      if output == '.text' and (name == '.rodata' or name.startswith('.rodata.')):
+                          sections['.rodata (in .text)'] += length
+              nm = root / 'nm.txt'
+              if nm.exists():
+                  for line in nm.read_text(errors='replace').splitlines():
+                      parts = line.split(maxsplit=3)
+                      if len(parts) == 4 and parts[2] in 'tTrRdD' and int(parts[0], 16) < 0xadb00000:
+                          symbols[parts[3]] += int(parts[1], 16)
+              return sections, objects, symbols
+
+          before = read('baseline')
+          after = read('amber')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              for index, title in enumerate(['Bytes', 'Top 15 input object increases (excludes padding)', 'Top 15 symbol increases']):
+                  a, b = before[index], after[index]
+                  print(f'### {title}\n\n|Name|HEAD|Amber|Delta|\n|---|---:|---:|---:|', file=out)
+                  if not a or not b:
+                      print('\nUnavailable. See build.log and linker maps.', file=out)
+                      continue
+                  names = sorted(a.keys() | b.keys()) if index == 0 else [k for k, v in (b - a).most_common(15)]
+                  for key in names:
+                      label = key.replace('|', '&#124;')
+                      if index == 0 and (key not in a or key not in b):
+                          print(f'|{label}|{a.get(key, "-")}|{b.get(key, "-")}|-|', file=out)
+                      else:
+                          print(f'|{label}|{a[key]}|{b[key]}|{b[key]-a[key]:+}|', file=out)
+                  print(file=out)

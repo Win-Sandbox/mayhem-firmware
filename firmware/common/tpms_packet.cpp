@@ -65,6 +65,9 @@ Optional<Reading> Packet::reading_fsk_19k2_schrader() const {
 }
 
 Optional<Reading> Packet::reading_ook_8k192_schrader() const {
+    if (decoder_.symbols_count() < 37)
+        return {};
+
     /*
      * Preamble: 11*2, 01*14, 11, 10
      * Function code: 3 Manchester symbols
@@ -93,6 +96,9 @@ Optional<Reading> Packet::reading_ook_8k192_schrader() const {
 }
 
 Optional<Reading> Packet::reading_ook_8k4_schrader() const {
+    if (decoder_.symbols_count() < 76)
+        return {};
+
     /*
      * Preamble: 01*40
      * System ID: 01100101, ??*20 (not really sure what this data is)
@@ -233,6 +239,9 @@ Optional<Reading> Packet::reading_citroen() const {
 }
 
 Optional<Reading> Packet::reading_renault() const {
+    if (decoder_.symbols_count() < 72)
+        return {};
+
     /*
      * Renault TPMS - FSK Manchester
      * 72 bits with CRC-8
@@ -270,6 +279,9 @@ Optional<Reading> Packet::reading_renault() const {
 }
 
 Optional<Reading> Packet::reading_hyundai_vdo() const {
+    if (decoder_.symbols_count() < 80)
+        return {};
+
     /*
      * Hyundai VDO TPMS - FSK Manchester
      * 80 bits with CRC-8
@@ -623,8 +635,13 @@ size_t Packet::crc_valid_length() const {
     constexpr uint32_t crc_72_bytes = 0b111111111;
     constexpr uint32_t crc_80_bytes = 0b1111111110;
 
+    const auto available_bytes = decoder_.symbols_count() / 8;
+    const size_t byte_count = available_bytes < 10 ? available_bytes : 10;
+    if (byte_count < 8)
+        return 0;
+
     std::array<uint8_t, 10> bytes;
-    for (size_t i = 0; i < bytes.size(); i++) {
+    for (size_t i = 0; i < byte_count; i++) {
         bytes[i] = reader_.read(i * 8, 8);
     }
 
@@ -632,7 +649,7 @@ size_t Packet::crc_valid_length() const {
     CRC<8> crc_72{0x01, 0x00};
     CRC<8> crc_80{0x01, 0x00};
 
-    for (size_t i = 0; i < bytes.size(); i++) {
+    for (size_t i = 0; i < byte_count; i++) {
         const uint32_t byte_mask = 1 << i;
         const auto byte = bytes[i];
 
@@ -647,9 +664,9 @@ size_t Packet::crc_valid_length() const {
         }
     }
 
-    if (crc_80.checksum() == 0) {
+    if (byte_count == 10 && crc_80.checksum() == 0) {
         return 80;
-    } else if (crc_72.checksum() == 0) {
+    } else if (byte_count >= 9 && crc_72.checksum() == 0) {
         return 72;
     } else if ((checksum & 0xff) == bytes[7]) {
         return 64;

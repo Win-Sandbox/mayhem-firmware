@@ -31,7 +31,18 @@ size_t Packet::length() const {
 }
 
 bool Packet::is_valid() const {
-    return true;
+    // These are the complete Manchester-encoded payload lengths emitted by
+    // the receiver, including the checksum.
+    switch (type()) {
+        case Type::SCM:
+            return packet_.size() == 150;
+        case Type::SCMPLUS:
+            return packet_.size() == 224;
+        case Type::IDM:
+            return packet_.size() == 1408;
+        default:
+            return false;
+    }
 }
 
 Timestamp Packet::received_at() const {
@@ -101,6 +112,9 @@ FormattedSymbols Packet::symbols_formatted() const {
 }
 
 bool Packet::crc_ok() const {
+    if (!is_valid())
+        return false;
+
     switch (type()) {
         case Type::SCM:
             return crc_ok_scm();

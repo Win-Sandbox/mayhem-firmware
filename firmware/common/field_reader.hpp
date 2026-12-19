@@ -49,8 +49,14 @@ class FieldReader {
     /* The BitRemap functor determines which bits are read from the source
      * packet. */
     int32_t read(const size_t start_bit, const size_t length) const {  // Euquiq: was uint32_t, used for calculating lat / lon in radiosondes, can be negative too
+        const size_t end_bit = start_bit + length;
+        if (end_bit < start_bit)
+            return 0;
+
+        // The accumulator retains only the least significant 32 bits.
+        const size_t first_bit = length > 32 ? end_bit - 32 : start_bit;
         uint32_t value = 0;
-        for (size_t i = start_bit; i < (start_bit + length); i++) {
+        for (size_t i = first_bit; i < end_bit; i++) {
             value = (value << 1) | data[bit_remap(i)];
         }
         return value;

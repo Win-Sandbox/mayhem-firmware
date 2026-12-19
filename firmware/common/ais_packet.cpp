@@ -181,33 +181,38 @@ Longitude Packet::longitude(const size_t start_bit) const {
 }
 
 bool Packet::crc_ok() const {
+    const size_t data_bits = data_length();
+    if (data_bits < 8 || (data_bits & 7) != 0)
+        return false;
+
     CRCReader field_crc{packet_};
     CRC<16> ais_fcs{0x1021, 0xffff, 0xffff};
 
-    for (size_t i = 0; i < data_length(); i += 8) {
+    for (size_t i = 0; i < data_bits; i += 8) {
         ais_fcs.process_byte(field_crc.read(i, 8));
     }
 
-    return (ais_fcs.checksum() == (unsigned)field_crc.read(data_length(), fcs_length));
+    return (ais_fcs.checksum() == (unsigned)field_crc.read(data_bits, fcs_length));
 }
 
 size_t Packet::data_and_fcs_length() const {
     // Subtract end flag (8 bits) - one unstuffing bit (occurs during end flag).
-    return length() - 7;
+    return length() >= 7 ? length() - 7 : 0;
 }
 
 size_t Packet::data_length() const {
-    return data_and_fcs_length() - fcs_length;
+    const size_t bits = data_and_fcs_length();
+    return bits >= fcs_length ? bits - fcs_length : 0;
 }
 
 bool Packet::length_valid() const {
-    const size_t extra_bits = data_and_fcs_length() & 7;
-    if (extra_bits != 0) {
+    const size_t data_bits = data_length();
+    if (data_bits < 8 || (data_bits & 7) != 0) {
         return false;
     }
 
     const PacketLengthValidator packet_length_valid;
-    if (!packet_length_valid(message_id(), data_length())) {
+    if (!packet_length_valid(message_id(), data_bits)) {
         return false;
     }
 

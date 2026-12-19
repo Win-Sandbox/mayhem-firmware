@@ -62,7 +62,7 @@ void MenuItemView::paint(Painter& painter) {
     const int char_width = text_font.char_width();
     const int line_height = text_font.line_height();
 
-    if (!item || char_width == 0 || line_height == 0) {
+    if (!item || char_width <= 0 || line_height <= 0 || rect.width() < 3 || rect.height() < line_height + 2) {
         painter.fill_rectangle(rect, chrome.canvas);
         return;
     }
@@ -128,7 +128,8 @@ void MenuItemView::paint(Painter& painter) {
 
     painter.fill_rectangle_except(body, name_rect, bg_color);
 
-    if (item->bitmap) {
+    if (item->bitmap && rect.width() >= 4 + item->bitmap->size.width() &&
+        rect.height() >= 4 + item->bitmap->size.height()) {
         painter.draw_bitmap(
             {rect.left() + 4, rect.top() + 4},
             *item->bitmap,
@@ -346,9 +347,14 @@ void MenuView::on_blur() {
 }
 
 bool MenuView::on_touch(const TouchEvent event) {
+    // Release coordinates may already be reset. Only a new row needs a
+    // highlight callback (File Manager reads SD metadata in that callback).
+    if (event.type == TouchEvent::Type::End) return true;
     for (size_t i = 0; i < menu_item_views.size() && i + offset < menu_items.size(); ++i) {
-        if (menu_item_views[i]->screen_rect().contains(event.point))
-            return set_highlighted(i + offset);
+        if (menu_item_views[i]->screen_rect().contains(event.point)) {
+            if (event.type == TouchEvent::Type::Start) focus();
+            return highlighted_item == i + offset || set_highlighted(i + offset);
+        }
     }
     return false;
 }

@@ -242,7 +242,7 @@ bool reload_bundled_baseband() {
 
             gridItem.on_select = [&nav, app_name]() {
                 if (!run_external_app(nav, app_name)) {
-                    nav.display_modal("Error", "The .ppma file in your " + apps_dir.string() + "\nfolder can't be read. Please\nupdate your SD Card content.");
+                    nav.display_modal("App unavailable", "Check the SD card.\nCopy the full APPS folder\nfrom this firmware build.");
                 }
             };
 
@@ -253,7 +253,7 @@ bool reload_bundled_baseband() {
             gridItem.bitmap = &bitmap_sd_card_error;
 
             gridItem.on_select = [&nav]() {
-                nav.display_modal("Error", "The .ppma file in your " + apps_dir.string() + "\nfolder is outdated. Please\nupdate your SD Card content.");
+                nav.display_modal("App version mismatch", "Replace APPS with the\nfolder from this firmware\nbuild, then reopen.");
             };
 
             gridItem.desired_position = application_information.desired_menu_position;

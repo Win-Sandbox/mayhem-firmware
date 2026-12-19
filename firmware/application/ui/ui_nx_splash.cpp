@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <string_view>
 
+#include "sd_card.hpp"
 #include "theme.hpp"
 #include "ui_font_fixed_8x16.hpp"
 
@@ -48,12 +49,12 @@ constexpr int log_y = progress_y + 8 + log_lines * 16;  // first log line, above
 constexpr char check_labels[] =
     "NX-CORE // PMEM "
     "PORTAPACK // I2C"
-    "RADIO // SD CARD"
+    "SD CARD // MOUNT"
     "LOGIC // CPLD   "
     "AUDIO // DMA    ";
 static_assert(sizeof(check_labels) == log_lines * label_len + 1, "labels must be fixed width");
 
-constexpr char version_text[] = " " VERSION_STRING;
+constexpr char version_text[] = VERSION_STRING;
 constexpr int version_len = sizeof(version_text) - 1;
 
 void box(Painter& p, int x, int y, int w, int h, Color c) {
@@ -136,15 +137,18 @@ void draw_background(Painter& painter, Rect area) {
         box(painter, cx, cy - 2, 1, 5, c.accent);
     }
 
-    // "+- NX // SECURE BOOT -- <version> -+": title in cells 1..19, version right-aligned
-    // to end before the last cell, cut to fit.
-    text(painter, l + 8, y, c.accent, " NX // SECURE BOOT ");
-    int n = cells - 21;
-    if (n > version_len) n = version_len;
-    if (n > 0) text(painter, l + ((cells - 1 - n) << 3), y, c.text_dim, {version_text, static_cast<size_t>(n)});
-
-    // "+---- NX // AUTHORIZED ONLY ----+"
-    if (cells >= 23) text(painter, l + (((cells - 23) >> 1) << 3), y + h - 16, c.text_dim, " NX // AUTHORIZED ONLY ");
+    // The last eight characters identify the build even on the 240 px LCD.
+    constexpr int n = version_len < 8 ? version_len : 8;
+    if (cells >= 24) {
+        text(painter, l + 8, y, c.accent, " NX // AMBER ");
+        text(painter, l + ((cells - 1 - n) << 3), y, c.text_dim, {version_text + version_len - n, n});
+#ifdef H4_SD_RX
+        constexpr std::string_view profile{" RX // SD CARD "};
+#else
+        constexpr std::string_view profile{" RX // ONBOARD "};
+#endif
+        text(painter, l + ((cells - static_cast<int>(profile.size())) / 2) * 8, y + h - 16, c.text_dim, profile);
+    }
 
     // Wing mark and wordmark, centred between the title row and the boot log.
     const int top = y + 16;
@@ -160,25 +164,23 @@ void draw_background(Painter& painter, Rect area) {
     }
 }
 
-void draw_progress(Painter& painter, uint8_t percent) {
-    draw_progress(painter, percent, {0, 0, screen_width, screen_height});
-}
-
-void draw_progress(Painter& painter, uint8_t percent, Rect area) {
+static void paint_progress(Painter& painter, uint8_t percent, Rect area, bool incremental) {
     const auto& c = Theme::chrome();
     const int x = area.left() + ((area.width() - block_w) >> 1);
     const int py = area.bottom() - progress_y;
     int v = percent > 100 ? 100 : percent;
 
-    // Boot log: "[ OK ] <label>" for every completed step.
+    // During boot each step arrives once. A standalone splash needs the entire log.
     int ly = area.bottom() - log_y;
     for (int i = 0; i < log_lines && v >= 20 * (i + 1); i++, ly += 16) {
-        text(painter, x, ly, c.ok, "[ OK ]");
+        if (incremental && v >= 20 * (i + 2)) continue;
+        const bool missing_sd = i == 2 && sd_card::status() != sd_card::Status::Mounted;
+        text(painter, x, ly, missing_sd ? c.alert : c.ok, missing_sd ? "[ -- ]" : "[ OK ]");
         text(painter, x + 7 * 8, ly, c.text, {check_labels + i * label_len, label_len});
     }
 
     // "BOOT ######---------- 40%": 16 segments, one per character cell.
-    text(painter, x, py, c.accent, "BOOT");
+    if (!incremental || v <= 20) text(painter, x, py, c.accent, "BOOT");
     painter.draw_segmented_bar({x + 5 * 8, py + 4, bar_cells * 8, 8}, v, 100, c.accent, c.text_off, c.canvas, 6, 2);
 
     char pct[] = "  0%";  // right-aligned, no division
@@ -192,6 +194,14 @@ void draw_progress(Painter& painter, uint8_t percent, Rect area) {
     }
     pct[2] += v;
     text(painter, x + 22 * 8, py, c.text, {pct, 4});
+}
+
+void draw_progress(Painter& painter, uint8_t percent) {
+    paint_progress(painter, percent, {0, 0, screen_width, screen_height}, true);
+}
+
+void draw_progress(Painter& painter, uint8_t percent, Rect area) {
+    paint_progress(painter, percent, area, false);
 }
 
 } /* namespace nx_splash */

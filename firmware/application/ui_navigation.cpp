@@ -1245,15 +1245,15 @@ void add_apps(NavigationView& nav, BtnGridView& grid, app_location_t loc) {
 void add_external_items(NavigationView& nav, app_location_t location, BtnGridView& grid, uint8_t error_tile_pos, bool show_error_tile ) {
     auto externalItems = ExternalItemsMenuLoader::load_external_items(location, nav);
     if (externalItems.empty() && show_error_tile) {
-        grid.insert_item({"ExtAppErr",
-                          Theme::getInstance()->error_dark->foreground,
-                          nullptr,
+        grid.insert_item({"SD Apps",
+                          Theme::chrome().alert,
+                          &bitmap_sd_card_error,
                           [&nav]() {
                               nav.display_modal(
-                                  "Notice",
-                                  "Can't read external apps\n"
-                                  "Check SD card\n"
-                                  "Update SD card content\n");
+                                  "SD Apps",
+                                  sd_card::status() == sd_card::Status::Mounted
+                                      ? "No apps in this menu.\nCopy the matching APPS\nfolder to the SD root."
+                                      : "SD card not mounted.\nInsert the card and\nreopen this menu.");
                           }},
                          error_tile_pos, true);
     } else {

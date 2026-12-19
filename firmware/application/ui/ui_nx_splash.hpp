@@ -35,8 +35,8 @@ void draw_background(Painter& painter);
 void draw_background(Painter& painter, Rect area);
 
 // Boot log lines and "BOOT" segmented bar with percentage for percent (0..100).
-// Anchored to the area bottom; safe to call repeatedly.
-// The overloads without area use the full screen.
+// The full-screen boot sequence supplies 20, 40, 60, 80 and 100 in order.
+// The explicit-area overload paints every completed step in a single pass.
 void draw_progress(Painter& painter, uint8_t percent);
 void draw_progress(Painter& painter, uint8_t percent, Rect area);
 

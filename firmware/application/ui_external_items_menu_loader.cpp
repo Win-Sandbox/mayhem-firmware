@@ -36,9 +36,33 @@ bool reload_bundled_baseband() {
         return false;
     return simple_checksum(address, bundled_size) == bundled_checksum;
 }
-}  // namespace
 
-/* static */ std::vector<DynamicBitmap<16, 16>> ExternalItemsMenuLoader::bitmaps;
+// Keep the bitmap and its backing pixels in one allocation. Each item's
+// selection callback retains ownership for as long as the grid uses its icon.
+struct MenuBitmap {
+    uint8_t pixels[32];
+    Bitmap bitmap{{16, 16}, pixels};
+
+    explicit MenuBitmap(const uint8_t* data) {
+        memcpy(pixels, data, sizeof(pixels));
+    }
+};
+
+bool valid_menu_name(const uint8_t (&name)[16], app_location_t location) {
+    return name[0] && memchr(name, 0, sizeof(name)) && location <= app_location_t::TRX;
+}
+
+bool valid_standalone_metadata(uint32_t version, const uint8_t (&name)[16], app_location_t location, uint64_t binary_size) {
+    // Standalone linkers and the relocation window both use 64 KiB.
+    const size_t header_size = version == 1
+                                   ? offsetof(standalone_application_information_t, PaintViewMirror)
+                                   : sizeof(standalone_application_information_t);
+    return version > 0 && version <= CURRENT_STANDALONE_APPLICATION_API_VERSION &&
+           valid_menu_name(name, location) &&
+           binary_size >= header_size && binary_size <= 64 * 1024;
+}
+
+}  // namespace
 
 // iterates over all possible ext apps-s, and if it is runnable on the current system, it'll call the callback, and pass minimal info. used to print to console, and for autostart setting's app list. where the minimal info is enough
 // please keep in sync with load_external_items
@@ -57,7 +81,7 @@ bool reload_bundled_baseband() {
                     continue;
                 }
 
-                if (appInfo->header_version > CURRENT_STANDALONE_APPLICATION_API_VERSION)
+                if (!valid_standalone_metadata(appInfo->header_version, appInfo->app_name, appInfo->menu_location, appInfo->binary_size))
                     continue;
 
                 AppInfoConsole appInfoConsole = {reinterpret_cast<char*>(&appInfo->app_name[0]), reinterpret_cast<char*>(&appInfo->app_name[0]), appInfo->menu_location};
@@ -70,7 +94,10 @@ bool reload_bundled_baseband() {
         return;
 
     for (const auto& entry : std::filesystem::directory_iterator(apps_dir, u"*.ppma")) {
-        auto filePath = apps_dir / entry.path();
+        if (!std::filesystem::is_regular_file(entry.status()))
+            continue;
+        const auto filename = entry.path();
+        auto filePath = apps_dir / filename;
         File app;
 
         auto openError = app.open(filePath);
@@ -79,8 +106,12 @@ bool reload_bundled_baseband() {
 
         application_information_t application_information = {};
 
-        if (!read_image_exact(app, &application_information, sizeof(application_information)) ||
-            !memchr(application_information.app_name, 0, sizeof(application_information.app_name)))
+        const auto file_size = app.size();
+        if (file_size < sizeof(application_information) + sizeof(uint32_t) ||
+            file_size > portapack::memory::map::m4_code.size() + sizeof(uint32_t) ||
+            file_size % sizeof(uint32_t) != 0 ||
+            !read_image_exact(app, &application_information, sizeof(application_information)) ||
+            !valid_menu_name(application_information.app_name, application_information.menu_location))
             continue;
 
         if (application_information.header_version != CURRENT_HEADER_VERSION)
@@ -89,18 +120,17 @@ bool reload_bundled_baseband() {
         bool versionMatches = VERSION_MD5 == application_information.app_version;
 
         if (versionMatches) {
-            std::string appshortname = filePath.filename().string();
-            if (appshortname.size() >= 5 && appshortname.substr(appshortname.size() - 5) == ".ppma") {
-                // Remove the ".ppma" suffix
-                appshortname = appshortname.substr(0, appshortname.size() - 5);
-            }
+            const auto appshortname = filename.stem().string();
             AppInfoConsole appInfoConsole = {appshortname.c_str(), reinterpret_cast<char*>(&application_information.app_name[0]), application_information.menu_location};
             callback(appInfoConsole);
         }
     }
 
     for (const auto& entry : std::filesystem::directory_iterator(apps_dir, u"*.ppmp")) {
-        auto filePath = apps_dir / entry.path();
+        if (!std::filesystem::is_regular_file(entry.status()))
+            continue;
+        const auto filename = entry.path();
+        auto filePath = apps_dir / filename;
         File app;
 
         auto openError = app.open(filePath);
@@ -109,26 +139,18 @@ bool reload_bundled_baseband() {
 
         standalone_application_information_t application_information = {};
 
-        auto readResult = app.read(&application_information, sizeof(standalone_application_information_t));
-        if (!readResult)
+        if (!read_image_exact(app, &application_information, offsetof(standalone_application_information_t, initialize)) ||
+            !valid_standalone_metadata(application_information.header_version, application_information.app_name,
+                                       application_information.menu_location, app.size()))
             continue;
 
-        if (application_information.header_version > CURRENT_STANDALONE_APPLICATION_API_VERSION)
-            continue;
-
-        std::string appshortname = filePath.filename().string();
-        if (appshortname.size() >= 5 && appshortname.substr(appshortname.size() - 5) == ".ppmp") {
-            // Remove the ".ppmp" suffix
-            appshortname = appshortname.substr(0, appshortname.size() - 5);
-        }
+        const auto appshortname = filename.stem().string();
         AppInfoConsole appInfoConsole = {appshortname.c_str(), reinterpret_cast<char*>(&application_information.app_name[0]), application_information.menu_location};
         callback(appInfoConsole);
     }
 }
 
 /* static */ std::vector<ExternalItemsMenuLoader::GridItemEx> ExternalItemsMenuLoader::load_external_items(app_location_t app_location, NavigationView& nav) {
-    bitmaps.clear();
-
     std::vector<GridItemEx> external_apps;
 
     auto dev = (i2cdev::I2cDev_PPmod*)i2cdev::I2CDevManager::get_dev_by_model(I2C_DEVMDL::I2CDECMDL_PPMOD);
@@ -147,7 +169,7 @@ bool reload_bundled_baseband() {
                     continue;
                 }
 
-                if (appInfo->header_version > CURRENT_STANDALONE_APPLICATION_API_VERSION)
+                if (!valid_standalone_metadata(appInfo->header_version, appInfo->app_name, appInfo->menu_location, appInfo->binary_size))
                     continue;
 
                 GridItemEx gridItem = {};
@@ -155,18 +177,17 @@ bool reload_bundled_baseband() {
 
                 gridItem.color = Color((uint16_t)appInfo->icon_color);
 
-                auto dyn_bmp = DynamicBitmap<16, 16>{appInfo->bitmap_data};
-                gridItem.bitmap = dyn_bmp.bitmap();
-                bitmaps.push_back(std::move(dyn_bmp));
+                auto icon = std::make_shared<MenuBitmap>(appInfo->bitmap_data);
+                gridItem.bitmap = &icon->bitmap;
 
-                gridItem.on_select = [&nav, appInfo, i]() {
+                gridItem.on_select = [&nav, icon, binary_size = appInfo->binary_size, i]() {
+                    (void)icon;  // Own the icon until this menu item is destroyed.
                     auto dev2 = (i2cdev::I2cDev_PPmod*)i2cdev::I2CDevManager::get_dev_by_model(I2C_DEVMDL::I2CDECMDL_PPMOD);
                     if (dev2) {
                         dev2->lockDevice();
-                        // auto app_image = reinterpret_cast<uint8_t*>(portapack::memory::map::m4_code.end() - appInfo->binary_size);
                         auto app_image = reinterpret_cast<uint8_t*>(portapack::memory::map::local_sram_0.base());
                         uint8_t errorcnt = 0;
-                        for (size_t j = 0; j < appInfo->binary_size; j += 128) {
+                        for (size_t j = 0; j < binary_size; j += 128) {
                             errorcnt = 0;
                             do {
                                 auto segment = dev2->downloadStandaloneApp(i, j);
@@ -176,28 +197,28 @@ bool reload_bundled_baseband() {
                                         break;
                                     }
                                 } else {
-                                    std::copy(segment.begin(), segment.end(), app_image + j);
+                                    std::copy_n(segment.begin(), std::min<size_t>(128, binary_size - j), app_image + j);
                                     break;
                                 }
                             } while (1);  // when ok, break. when errorcnt > 5, break
                             if (errorcnt > 5) {
-                                nav.display_modal("Error", "Unable to download app.");
                                 dev2->unlockDevice();
+                                nav.display_modal("Error", "Unable to download app.");
                                 return;
                             }
                         }
 
-                        if (!run_module_app(nav, app_image, appInfo->binary_size)) {
+                        dev2->unlockDevice();
+                        if (!run_module_app(nav, app_image, binary_size)) {
                             nav.display_modal("Error", "Unable to run downloaded app.");
                         }
-                        dev2->unlockDevice();
                     } else
                         nav.display_modal("Error", "Unable to download app.");
                 };
 
                 gridItem.desired_position = -1;  // TODO: Where should we put the module's app icon? First? Last? Also configurable?
 
-                external_apps.push_back(gridItem);
+                external_apps.push_back(std::move(gridItem));
             }
         }
     }
@@ -206,7 +227,10 @@ bool reload_bundled_baseband() {
         return external_apps;
 
     for (const auto& entry : std::filesystem::directory_iterator(apps_dir, u"*.ppma")) {
-        auto filePath = apps_dir / entry.path();
+        if (!std::filesystem::is_regular_file(entry.status()))
+            continue;
+        const auto filename = entry.path();
+        auto filePath = apps_dir / filename;
         File app;
 
         auto openError = app.open(filePath);
@@ -215,8 +239,12 @@ bool reload_bundled_baseband() {
 
         application_information_t application_information = {};
 
-        if (!read_image_exact(app, &application_information, sizeof(application_information)) ||
-            !memchr(application_information.app_name, 0, sizeof(application_information.app_name)))
+        const auto file_size = app.size();
+        if (file_size < sizeof(application_information) + sizeof(uint32_t) ||
+            file_size > portapack::memory::map::m4_code.size() + sizeof(uint32_t) ||
+            file_size % sizeof(uint32_t) != 0 ||
+            !read_image_exact(app, &application_information, sizeof(application_information)) ||
+            !valid_menu_name(application_information.app_name, application_information.menu_location))
             continue;
 
         if (application_information.menu_location != app_location)
@@ -233,14 +261,11 @@ bool reload_bundled_baseband() {
         if (versionMatches) {
             gridItem.color = Color((uint16_t)application_information.icon_color);
 
-            auto dyn_bmp = DynamicBitmap<16, 16>{application_information.bitmap_data};
-            gridItem.bitmap = dyn_bmp.bitmap();
-            bitmaps.push_back(std::move(dyn_bmp));
+            auto icon = std::make_shared<MenuBitmap>(application_information.bitmap_data);
+            gridItem.bitmap = &icon->bitmap;
 
-            const auto filename = entry.path().stem();
-            std::string app_name = filename.string();
-
-            gridItem.on_select = [&nav, app_name]() {
+            gridItem.on_select = [&nav, icon, app_name = filename.stem().string()]() {
+                (void)icon;  // Own the icon until this menu item is destroyed.
                 if (!run_external_app(nav, app_name)) {
                     nav.display_modal("App unavailable", "Check the SD card.\nCopy the full APPS folder\nfrom this firmware build.");
                 }
@@ -259,11 +284,14 @@ bool reload_bundled_baseband() {
             gridItem.desired_position = application_information.desired_menu_position;
         }
 
-        external_apps.push_back(gridItem);
+        external_apps.push_back(std::move(gridItem));
     }
 
     for (const auto& entry : std::filesystem::directory_iterator(apps_dir, u"*.ppmp")) {
-        auto filePath = apps_dir / entry.path();
+        if (!std::filesystem::is_regular_file(entry.status()))
+            continue;
+        const auto filename = entry.path();
+        auto filePath = apps_dir / filename;
         File app;
 
         auto openError = app.open(filePath);
@@ -272,14 +300,12 @@ bool reload_bundled_baseband() {
 
         standalone_application_information_t application_information = {};
 
-        auto readResult = app.read(&application_information, sizeof(standalone_application_information_t));
-        if (!readResult)
+        if (!read_image_exact(app, &application_information, offsetof(standalone_application_information_t, initialize)) ||
+            !valid_standalone_metadata(application_information.header_version, application_information.app_name,
+                                       application_information.menu_location, app.size()))
             continue;
 
         if (application_information.menu_location != app_location)
-            continue;
-
-        if (application_information.header_version > CURRENT_STANDALONE_APPLICATION_API_VERSION)
             continue;
 
         GridItemEx gridItem = {};
@@ -287,19 +313,19 @@ bool reload_bundled_baseband() {
 
         gridItem.color = Color((uint16_t)application_information.icon_color);
 
-        auto dyn_bmp = DynamicBitmap<16, 16>{application_information.bitmap_data};
-        gridItem.bitmap = dyn_bmp.bitmap();
-        bitmaps.push_back(std::move(dyn_bmp));
+        auto icon = std::make_shared<MenuBitmap>(application_information.bitmap_data);
+        gridItem.bitmap = &icon->bitmap;
 
-        gridItem.on_select = [&nav, app_location, filePath]() {
+        gridItem.on_select = [&nav, icon, filePath = std::move(filePath)]() {
+            (void)icon;  // Own the icon until this menu item is destroyed.
             if (!run_standalone_app(nav, filePath)) {
-                nav.display_modal("Error", "The .ppmp file in your " + apps_dir.string() + "\nfolder can't be read. Please\nupdate your SD Card content.");
+                nav.display_modal("App unavailable", "Check the SD card and\nreplace the .ppmp file\nin APPS.");
             }
         };
 
         gridItem.desired_position = -1;  // No desired position support for standalone apps yet
 
-        external_apps.push_back(gridItem);
+        external_apps.push_back(std::move(gridItem));
     }
 
     return external_apps;
@@ -397,40 +423,36 @@ bool reload_bundled_baseband() {
 
     auto app_image = reinterpret_cast<uint8_t*>(portapack::memory::map::local_sram_0.base());
 
-    // read file in 512 byte chunks
-    for (size_t file_read_index = 0; file_read_index < app.size(); file_read_index += std::filesystem::max_file_block_size) {
-        auto bytes_to_read = std::filesystem::max_file_block_size;
-        if (file_read_index + std::filesystem::max_file_block_size > app.size())
-            bytes_to_read = app.size() - file_read_index;
-
-        auto readResult = app.read(&app_image[file_read_index], bytes_to_read);
-        if (!readResult)
-            return false;
-
-        if (readResult.value() < std::filesystem::max_file_block_size)
-            break;
-    }
-
-    for (size_t file_read_index = 0; file_read_index < app.size() / 4; file_read_index++) {
-        uint32_t* ptr = reinterpret_cast<uint32_t*>(&app_image[file_read_index * 4]);
-
-        if (*ptr >= 0xADB10000 && *ptr < (0xADB10000 + 64 * 1024)) {
-            *ptr = *ptr - 0xADB10000 + (uint32_t)app_image;
-        }
-    }
-
-    nav.push<StandaloneView>(app_image);
-    return true;
+    const auto size = app.size();
+    if (size > 64 * 1024 || !read_image_exact(app, app_image, size))
+        return false;
+    return run_module_app(nav, app_image, size);
 }
 
-// TODO: implement baseband image support
 /* static */ bool ExternalItemsMenuLoader::run_module_app(ui::NavigationView& nav, uint8_t* app_image, size_t app_size) {
-    for (size_t file_read_index = 0; file_read_index < app_size / 4; file_read_index++) {
-        uint32_t* ptr = reinterpret_cast<uint32_t*>(&app_image[file_read_index * 4]);
+    // Recheck after the read. A menu entry can outlive a card or module swap.
+    using Info = standalone_application_information_t;
+    if (!app_image || app_size < offsetof(Info, initialize))
+        return false;
+    const auto& info = *reinterpret_cast<const Info*>(app_image);
+    if (!valid_standalone_metadata(info.header_version, info.app_name, info.menu_location, app_size))
+        return false;
 
-        if (*ptr >= 0xADB10000 && *ptr < (0xADB10000 + 64 * 1024)) {
-            *ptr = *ptr - 0xADB10000 + (uint32_t)app_image;
-        }
+    constexpr uint32_t link_base = 0xADB10000;
+    const size_t header = info.header_version == 1 ? offsetof(Info, PaintViewMirror) : sizeof(Info);
+    // Every callback invoked by StandaloneView must be a Thumb address in
+    // this image. Data pointers can refer to BSS beyond the file itself.
+    auto* words = reinterpret_cast<uint32_t*>(app_image);
+    for (size_t i = offsetof(Info, initialize) / 4; i < header / 4; ++i) {
+        const auto offset = words[i] - link_base;
+        if (!(offset & 1) || offset < header || offset >= app_size)
+            return false;
+    }
+
+    for (size_t i = 0; i < app_size / 4; ++i) {
+        const uint32_t offset = words[i] - link_base;
+        if (offset < 64 * 1024)
+            words[i] = reinterpret_cast<uintptr_t>(app_image) + offset;
     }
 
     nav.push<StandaloneView>(app_image);

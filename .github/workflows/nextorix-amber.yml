@@ -64,7 +64,7 @@ jobs:
             free=$((1048576 - 4 - $(stat -c%s "$app.bin") - $(stat -c%s build/firmware/baseband/baseband.img)))
             echo "Space remaining in flash ROM: $free bytes (computed from baseline images)" | tee -a build.log
           else
-            cmake --build build --target firmware --parallel "$(nproc)" 2>&1 | tee -a build.log
+            cmake --build build --target firmware standalone_apps --parallel "$(nproc)" 2>&1 | tee -a build.log
           fi
       - name: Collect linker evidence
         if: always()
@@ -142,11 +142,23 @@ jobs:
                   sys.exit(f'Invalid load region in {path}')
               if not entry & 1 or not address + 84 <= (entry & ~1) < address + app_size:
                   sys.exit(f'Invalid Thumb entry in {path}')
+          standalone = list((fw / 'standalone').glob('*/*.ppmp'))
+          if len(standalone) != 3:
+              sys.exit(f'Expected three standalone applications, found {len(standalone)}')
+          for path in standalone:
+              data = path.read_bytes()
+              revision, = struct.unpack_from('<I', data)
+              header_size = 72 if revision == 1 else 96
+              if not 1 <= revision <= 4 or not header_size <= len(data) <= 65536 or 0 not in data[4:20]:
+                  sys.exit(f'Invalid standalone header in {path}')
+              for entry, in struct.iter_unpack('<I', data[60:header_size]):
+                  if not entry & 1 or not header_size <= entry - 0xADB10000 < len(data):
+                      sys.exit(f'Invalid standalone callback in {path}')
           print(f'{len(actual)} apps verified, tag {tag:08x}, reserve {space} bytes')
           PY
           mkdir -p h4/{FIRMWARE,APPS,WATERFALLS}
           cp build/firmware/portapack-mayhem-firmware.bin h4/FIRMWARE/
-          cp build/firmware/application/*.ppma h4/APPS/
+          cp build/firmware/application/*.ppma build/firmware/standalone/*/*.ppmp h4/APPS/
           cp sdcard/WATERFALLS/nextorix_amber.txt h4/WATERFALLS/
           if [[ "${{ matrix.revision }}" == sd ]]; then
             cp -r build/firmware/sdcard/BASEBAND h4/

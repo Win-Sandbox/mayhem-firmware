@@ -43,6 +43,9 @@ void m4_set_bundled_reloader(bool (*reload)()) {
 void m4_restore_bundled() {
     if (bundled_reloader && !bundled_intact) {
         bundled_intact = bundled_reloader();
+        // Never reset the M4 into a stale or partially read executable.
+        if (!bundled_intact)
+            chDbgPanic("M4 reload failed");
     }
 }
 

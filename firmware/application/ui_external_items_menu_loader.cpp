@@ -7,39 +7,18 @@
 #include "i2cdevmanager.hpp"
 #include "i2cdev_ppmod.hpp"
 #include "core_control.hpp"
+#include "image_read.hpp"
 
 namespace ui {
 
 namespace {
 std::string bundled_app_name;
 size_t bundled_offset = 0;
+size_t bundled_size = 0;
+uint32_t bundled_checksum = 0;
 
 inline std::filesystem::path external_app_path(const std::string& app_name) {
     return apps_dir / std::filesystem::path{app_name + ".ppma"};
-}
-
-// Copies the baseband bundled after the app code into m4_code; the file position must be at m4_app_offset.
-bool copy_bundled_baseband(File& app, size_t m4_app_offset, uint32_t& checksum) {
-    for (size_t file_read_index = m4_app_offset;;) {
-        size_t bytes_to_read = std::filesystem::max_file_block_size;
-
-        // not aligned
-        if ((file_read_index % std::filesystem::max_file_block_size) != 0)
-            bytes_to_read = std::filesystem::max_file_block_size - (file_read_index % std::filesystem::max_file_block_size);
-
-        auto target_memory = reinterpret_cast<void*>(portapack::memory::map::m4_code.base() + file_read_index - m4_app_offset);
-
-        auto readResult = app.read(target_memory, bytes_to_read);
-        if (!readResult)
-            return false;
-
-        checksum += simple_checksum((uint32_t)target_memory, readResult.value());
-
-        if (readResult.value() != bytes_to_read)
-            break;
-        file_read_index += readResult.value();
-    }
-    return true;
 }
 
 // Re-copies the bundled baseband after another image overwrote it in m4_code.
@@ -47,10 +26,15 @@ bool reload_bundled_baseband() {
     File app;
     if (app.open(external_app_path(bundled_app_name)))
         return false;
+    if (app.size() != bundled_offset + bundled_size + sizeof(uint32_t))
+        return false;
     if (!app.seek(bundled_offset))
         return false;
-    uint32_t unused_checksum = 0;
-    return copy_bundled_baseband(app, bundled_offset, unused_checksum);
+
+    const auto address = portapack::memory::map::m4_code.base();
+    if (!read_image_exact(app, reinterpret_cast<void*>(address), bundled_size))
+        return false;
+    return simple_checksum(address, bundled_size) == bundled_checksum;
 }
 }  // namespace
 
@@ -95,8 +79,8 @@ bool reload_bundled_baseband() {
 
         application_information_t application_information = {};
 
-        auto readResult = app.read(&application_information, sizeof(application_information_t));
-        if (!readResult)
+        if (!read_image_exact(app, &application_information, sizeof(application_information)) ||
+            !memchr(application_information.app_name, 0, sizeof(application_information.app_name)))
             continue;
 
         if (application_information.header_version != CURRENT_HEADER_VERSION)
@@ -231,8 +215,8 @@ bool reload_bundled_baseband() {
 
         application_information_t application_information = {};
 
-        auto readResult = app.read(&application_information, sizeof(application_information_t));
-        if (!readResult)
+        if (!read_image_exact(app, &application_information, sizeof(application_information)) ||
+            !memchr(application_information.app_name, 0, sizeof(application_information.app_name)))
             continue;
 
         if (application_information.menu_location != app_location)
@@ -337,62 +321,63 @@ bool reload_bundled_baseband() {
         return false;
 
     application_information_t application_information = {};
+    constexpr auto region = portapack::memory::map::m4_code;
+    constexpr size_t checksum_size = sizeof(uint32_t);
+    const auto file_size = app.size();
 
-    auto readResult = app.read(&application_information, sizeof(application_information_t));
-    if (!readResult)
+    if (file_size < sizeof(application_information) + checksum_size ||
+        file_size > region.size() + checksum_size ||
+        file_size % checksum_size != 0)
+        return false;
+    if (!read_image_exact(app, &application_information, sizeof(application_information)) ||
+        application_information.header_version != CURRENT_HEADER_VERSION ||
+        application_information.app_version != VERSION_MD5)
         return false;
 
-    app.seek(0);
+    // The last word is a file checksum, never part of the executable image.
+    // Bundled PPMA files store M0 code first, followed by M4 code; at runtime
+    // M4 goes at the start of m4_code and M0 immediately after it.
+    const size_t image_size = file_size - checksum_size;
+    const size_t offset = application_information.m4_app_offset;
+    const size_t app_size = offset ? offset : image_size;
+    if (app_size < sizeof(application_information) || app_size > image_size ||
+        app_size % checksum_size != 0 ||
+        (offset && offset == image_size))
+        return false;
 
-    if (application_information.m4_app_offset != 0) {
-        // copy application image
-        for (size_t file_read_index = 0; file_read_index < application_information.m4_app_offset; file_read_index += std::filesystem::max_file_block_size) {
-            auto bytes_to_read = std::filesystem::max_file_block_size;
-            if (file_read_index + std::filesystem::max_file_block_size > application_information.m4_app_offset)
-                bytes_to_read = application_information.m4_app_offset - file_read_index;
+    const size_t baseband_size = image_size - app_size;
+    const auto app_address = region.base() + baseband_size;
+    const auto entry = reinterpret_cast<uintptr_t>(application_information.externalAppEntry);
+    if (reinterpret_cast<uintptr_t>(application_information.memory_location) != app_address ||
+        !(entry & 1) || (entry & ~uintptr_t{1}) < app_address + sizeof(application_information) ||
+        (entry & ~uintptr_t{1}) >= app_address + app_size)
+        return false;
 
-            if (bytes_to_read == 0)
-                break;
+    if (!app.seek(0) || !read_image_exact(app, reinterpret_cast<void*>(app_address), app_size))
+        return false;
+    checksum = simple_checksum(app_address, app_size);
 
-            readResult = app.read(&application_information.memory_location[file_read_index], bytes_to_read);
-            if (!readResult)
-                return false;
-
-            checksum += simple_checksum((uint32_t)&application_information.memory_location[file_read_index], readResult.value());
-
-            if (readResult.value() < std::filesystem::max_file_block_size)
-                break;
-        }
-
-        // copy baseband image
-        if (!copy_bundled_baseband(app, application_information.m4_app_offset, checksum))
+    uint32_t baseband_checksum = 0;
+    if (baseband_size) {
+        if (!read_image_exact(app, reinterpret_cast<void*>(region.base()), baseband_size))
             return false;
-    } else {
-        // copy application image
-        for (size_t file_read_index = 0; file_read_index < 80 * std::filesystem::max_file_block_size; file_read_index += std::filesystem::max_file_block_size) {
-            auto bytes_to_read = std::filesystem::max_file_block_size;
-
-            readResult = app.read(&application_information.memory_location[file_read_index], bytes_to_read);
-            if (!readResult)
-                return false;
-
-            checksum += simple_checksum((uint32_t)&application_information.memory_location[file_read_index], readResult.value());
-
-            if (readResult.value() < std::filesystem::max_file_block_size)
-                break;
-        }
+        baseband_checksum = simple_checksum(region.base(), baseband_size);
     }
 
-    if (checksum != EXT_APP_EXPECTED_CHECKSUM)
+    uint32_t file_checksum;
+    if (!read_image_exact(app, &file_checksum, checksum_size) ||
+        checksum + baseband_checksum + file_checksum != EXT_APP_EXPECTED_CHECKSUM)
         return false;
 
-    if (application_information.m4_app_offset != 0) {
-        bundled_app_name = std::string{app_name};
-        bundled_offset = application_information.m4_app_offset;
+    if (baseband_size) {
+        bundled_app_name = app_name;
+        bundled_offset = offset;
+        bundled_size = baseband_size;
+        bundled_checksum = baseband_checksum;
         m4_set_bundled_reloader(reload_bundled_baseband);
     } else {
         m4_set_bundled_reloader(nullptr);
-        bundled_app_name = std::string{};
+        bundled_app_name.clear();
     }
 
     application_information.externalAppEntry(nav);

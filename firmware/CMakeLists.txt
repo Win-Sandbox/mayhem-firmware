@@ -63,7 +63,15 @@ configure_file(flashsize.h.in flashsize.h)
 add_compile_options(-include ${CMAKE_CURRENT_BINARY_DIR}/flashsize.h)
 
 add_subdirectory(application)
+# Limit the size options to the M4 source directory and the 1 MiB image.
+if(FLASH_TIER EQUAL 0)
+    set(CMAKE_PROJECT_baseband_shared_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/tier0-size.cmake")
+endif()
 add_subdirectory(baseband)
+if(FLASH_TIER EQUAL 0)
+    unset(CMAKE_PROJECT_baseband_shared_INCLUDE)
+    target_compile_options(baseband_shared PRIVATE "$<$<COMPILE_LANGUAGE:C>:-Os;-falign-functions=2>")
+endif()
 add_subdirectory(standalone)
 add_subdirectory(test)
 

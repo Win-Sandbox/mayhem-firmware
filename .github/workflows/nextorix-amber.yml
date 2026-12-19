@@ -43,13 +43,25 @@ jobs:
           echo "VERSION_STRING=nextorix-amber-$(TZ=Asia/Taipei date +%y%m%d)-$(git -C "$GITHUB_WORKSPACE" rev-parse --short=8 HEAD)" >> "$GITHUB_ENV"
       - name: Build HackRF One firmware and all Tier 0 apps
         shell: bash
+        env:
+          REVISION: ${{ matrix.revision }}
         run: |
           set -euo pipefail
           echo "$VERSION_STRING" | tee build.log
           arm-none-eabi-gcc --version | tee -a build.log
           test "$(arm-none-eabi-gcc -dumpfullversion)" = 9.2.1
           cmake -S . -B build -DFLASH_MB_LIMIT_SIZE=1 2>&1 | tee -a build.log
-          cmake --build build --target firmware --parallel "$(nproc)" 2>&1 | tee -a build.log
+          if [[ "$REVISION" == baseline ]]; then
+            # The pinned baseline fails the GSM app export. Measure the two
+            # real images independently so that failure cannot hide its size.
+            cmake --build build --target application.elf baseband --parallel "$(nproc)" 2>&1 | tee -a build.log
+            app=build/firmware/application/application
+            arm-none-eabi-objcopy -O binary --remove-section='.external_app_*' "$app.elf" "$app.bin"
+            free=$((1048576 - 4 - $(stat -c%s "$app.bin") - $(stat -c%s build/firmware/baseband/baseband.img)))
+            echo "Space remaining in flash ROM: $free bytes (computed from baseline images)" | tee -a build.log
+          else
+            cmake --build build --target firmware --parallel "$(nproc)" 2>&1 | tee -a build.log
+          fi
       - name: Collect linker evidence
         if: always()
         run: |
@@ -140,7 +152,7 @@ jobs:
               root = Path(folder + '-evidence')
               sections, objects, symbols = Counter(), Counter(), Counter()
               log = (root / 'build.log').read_text(errors='replace')
-              match = re.search(r'Space remaining in flash ROM:\s+(\d+) bytes', log)
+              match = re.search(r'Space remaining in flash ROM:\s+(-?\d+) bytes', log)
               if match:
                   sections['Flash free'] = int(match[1])
               overflow = re.search(r'SPI flash image size of (\d+) exceeds device size of (\d+)', log)
@@ -164,7 +176,7 @@ jobs:
                   if item:
                       name, length, obj = item.groups()
                       length = int(length, 16)
-                      obj = re.sub(r'/tmp/\w+\.ltrans', 'LTO.ltrans', obj)
+                      obj = re.sub(r'^.*\.ltrans(\d+)\.ltrans\.o$', r'LTO partition \1', obj)
                       objects[obj] += length
                       if output == '.text' and (name == '.rodata' or name.startswith('.rodata.')):
                           sections['.rodata (in .text)'] += length

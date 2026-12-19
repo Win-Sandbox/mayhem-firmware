@@ -21,7 +21,7 @@
 
 #include "dsp_iir.hpp"
 
-#include <hal.h>
+#include <algorithm>
 
 void IIRBiquadFilter::configure(const iir_biquad_config_t& new_config) {
     config = new_config;
@@ -34,8 +34,11 @@ void IIRBiquadFilter::execute(const buffer_f32_t& buffer_in, const buffer_f32_t&
     auto x_ = x;
     auto y_ = y;
 
-    // TODO: Assert that buffer_out.count == buffer_in.count.
-    for (size_t i = 0; i < buffer_out.count; i++) {
+    if (!buffer_in || !buffer_out)
+        return;
+
+    const auto count = std::min(buffer_in.count, buffer_out.count);
+    for (size_t i = 0; i < count; i++) {
         x_[0] = x_[1];
         x_[1] = x_[2];
         x_[2] = buffer_in.p[i];

@@ -21,6 +21,7 @@
  */
 
 #include "baseband_api.hpp"
+#include "receiver_config.hpp"
 #include <cstring>
 
 #include "audio.hpp"
@@ -77,6 +78,22 @@ void AMConfig::apply(const uint8_t squelch_level) const {
 }
 
 void AMConfig::apply(const AMConfigureMessage::Zoom_waterfall spectrum_zoom, const uint8_t squelch_level) const {
+    receiver_config::AMConfig{decim_1, decim_2, channel, modulation, audio_12k_iir_filter_config, spectrum_decimation_factor}.apply(spectrum_zoom, squelch_level);
+}
+
+void NBFMConfig::apply(const uint8_t squelch_level) const {
+    receiver_config::NBFMConfig{decim_0, decim_1, channel, deviation}.apply(squelch_level);
+}
+
+void WFMConfig::apply(bool stereo) const {
+    receiver_config::WFMConfig{decim_0, decim_1}.apply(stereo);
+}
+
+void WFMAMConfig::apply() const {
+    receiver_config::WFMAMConfig{decim_0, decim_1, taps_64_lp_bpf}.apply();
+}
+
+void receiver_config::AMConfig::apply(const AMConfigureMessage::Zoom_waterfall spectrum_zoom, const uint8_t squelch_level) const {
     const AMConfigureMessage message{
         taps_6k0_decim_0,             // common FIR filter taps pre-decim_0 to all 6 x AM mod types.(AM-9K, AM-6K, USB, LSB, CW, AMFM-WFAX)
         decim_1,                      // var decim_1 FIR taps filter , variable values , to handle two spectrum decim factor 1 and 2 (zoom) and more APT LPF filtered .
@@ -90,7 +107,7 @@ void AMConfig::apply(const AMConfigureMessage::Zoom_waterfall spectrum_zoom, con
     audio::set_rate(audio::Rate::Hz_12000);
 }
 
-void NBFMConfig::apply(const uint8_t squelch_level) const {
+void receiver_config::NBFMConfig::apply(const uint8_t squelch_level) const {
     const NBFMConfigureMessage message{
         decim_0,
         decim_1,
@@ -104,7 +121,7 @@ void NBFMConfig::apply(const uint8_t squelch_level) const {
     audio::set_rate(audio::Rate::Hz_24000);
 }
 
-void WFMConfig::apply(bool stereo) const {
+void receiver_config::WFMConfig::apply(bool stereo) const {
     const WFMConfigureMessage message{
         decim_0,             // 	Dynamic array 24 taps : taps_200k_decim_0 , 	taps_180k_wfm_decim_0, taps_80k_wfm_decim_0
         decim_1,             // 	Dynamic array 16 taps : taps_200k_decim_1 or 	taps_180k_wfm_decim_1, taps_80k_wfm_decim_1
@@ -117,7 +134,7 @@ void WFMConfig::apply(bool stereo) const {
     audio::set_rate(audio::Rate::Hz_48000);
 }
 
-void WFMAMConfig::apply() const {
+void receiver_config::WFMAMConfig::apply() const {
     const WFMAMConfigureMessage message{
         decim_0,         // 	Fixed 24 taps array : taps_16k0_decim_0
         decim_1,         // Dynamic  32 taps array : taps_80k_wfmam_decim_1, 38k_wfmam

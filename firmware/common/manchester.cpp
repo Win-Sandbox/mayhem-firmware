@@ -21,17 +21,20 @@
 
 #include "manchester.hpp"
 
-#include "string_format.hpp"
+#include <utility>
 
 size_t ManchesterBase::symbols_count() const {
     return packet.size() / 2;
 }
 
 DecodedSymbol ManchesterDecoder::operator[](const size_t index) const {
-    const size_t encoded_index = index * 2;
-    if ((encoded_index + 1) < packet.size()) {
-        const auto value = packet[encoded_index + sense];
-        const auto error = packet[encoded_index + 0] == packet[encoded_index + 1];
+    if (index < packet.size() / 2) {
+        const size_t encoded_index = index * 2;
+        const auto first = packet[encoded_index];
+        const auto second = packet[encoded_index + 1];
+        const auto value = sense == 0 ? first : sense == 1 ? second
+                                                           : packet[encoded_index + sense];
+        const auto error = first == second;
         return {value, error};
     } else {
         return {0, 1};
@@ -39,10 +42,12 @@ DecodedSymbol ManchesterDecoder::operator[](const size_t index) const {
 }
 
 DecodedSymbol BiphaseMDecoder::operator[](const size_t index) const {
-    const size_t encoded_index = index * 2;
-    if ((encoded_index + 1) < packet.size()) {
-        const auto value = packet[encoded_index + 0] != packet[encoded_index + 1];
-        const uint_fast8_t error = encoded_index ? (packet[encoded_index - 1] == packet[encoded_index + 0]) : 0;
+    if (index < packet.size() / 2) {
+        const size_t encoded_index = index * 2;
+        const auto first = packet[encoded_index];
+        const auto second = packet[encoded_index + 1];
+        const auto value = first != second;
+        const uint_fast8_t error = encoded_index ? (packet[encoded_index - 1] == first) : 0;
         return {value, error};
     } else {
         return {0, 1};
@@ -60,6 +65,7 @@ FormattedSymbols format_symbols(
     hex_data.reserve(payload_length_hex_characters);
     hex_error.reserve(payload_length_hex_characters);
 
+    constexpr char hex_digits[] = "0123456789ABCDEF";
     uint_fast8_t data = 0;
     uint_fast8_t error = 0;
     for (size_t i = 0; i < payload_length_symbols_rounded; i++) {
@@ -72,12 +78,12 @@ FormattedSymbols format_symbols(
         error |= symbol.error;
 
         if ((i & 3) == 3) {
-            hex_data += to_string_hex(data & 0xf, 1);
-            hex_error += to_string_hex(error & 0xf, 1);
+            hex_data.push_back(hex_digits[data & 0xf]);
+            hex_error.push_back(hex_digits[error & 0xf]);
         }
     }
 
-    return {hex_data, hex_error};
+    return {std::move(hex_data), std::move(hex_error)};
 }
 
 void manchester_encode(uint8_t* dest, uint8_t* src, const size_t length, const size_t sense) {

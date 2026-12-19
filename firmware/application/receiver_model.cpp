@@ -23,6 +23,7 @@
 #include "receiver_model.hpp"
 
 #include "baseband_api.hpp"
+#include "receiver_config.hpp"
 
 #include "portapack_persistent_memory.hpp"
 #include "portapack.hpp"
@@ -38,7 +39,7 @@ using namespace portapack;
 
 namespace {
 
-static constexpr std::array<baseband::AMConfig, 12> am_configs{{
+static constexpr std::array<baseband::receiver_config::AMConfig, 12> am_configs{{
     // we config here all the non COMMON parameters to each AM modulation type in RX.
     {taps_6k0_decim_1, taps_9k0_decim_2, taps_9k0_dsb_channel, AMConfigureMessage::Modulation::DSB, audio_12k_hpf_300hz_config, (int)AMConfigureMessage::Zoom_waterfall::ZOOM_x_1},                // AM DSB-C  BW 9khz  (+-4k5)  commercial EU bandwidth .
     {taps_6k0_decim_1, taps_6k0_decim_2, taps_6k0_dsb_channel, AMConfigureMessage::Modulation::DSB, audio_12k_hpf_300hz_config, (int)AMConfigureMessage::Zoom_waterfall::ZOOM_x_1},                // AM DSB-C  BW 6khz  (+-3k0)  narrow AM , ham equipments.
@@ -62,20 +63,20 @@ AMConfigureMessage::Zoom_waterfall spectrum_zoom_for_am_config(const size_t inde
                : AMConfigureMessage::Zoom_waterfall::ZOOM_x_1;
 }
 
-static constexpr std::array<baseband::NBFMConfig, 4> nbfm_configs{{
+static constexpr std::array<baseband::receiver_config::NBFMConfig, 4> nbfm_configs{{
     {taps_4k25_decim_0, taps_4k25_decim_1, taps_4k25_channel, 2500},
     {taps_11k0_decim_0, taps_11k0_decim_1, taps_11k0_channel, 2500},
     {taps_12k5_decim_0, taps_12k5_decim_1, taps_12k5_channel, 2500},
     {taps_16k0_decim_0, taps_16k0_decim_1, taps_16k0_channel, 5000},
 }};
 
-static constexpr std::array<baseband::WFMConfig, 3> wfm_configs{{
+static constexpr std::array<baseband::receiver_config::WFMConfig, 3> wfm_configs{{
     {taps_200k_wfm_decim_0, taps_200k_wfm_decim_1},
     {taps_180k_wfm_decim_0, taps_180k_wfm_decim_1},
     {taps_80k_wfm_decim_0, taps_80k_wfm_decim_1},
 }};
 
-static constexpr std::array<baseband::WFMAMConfig, 3> wfmam_configs{{
+static constexpr std::array<baseband::receiver_config::WFMAMConfig, 3> wfmam_configs{{
     {taps_16k0_decim_0, taps_80k_wfmam_decim_1, taps_64_lp_1875_2166},
     {taps_16k0_decim_0, taps_38k_wfmam_decim_1, taps_64_lp_1875_2166},
     {taps_16k0_decim_0, taps_38k_wfmam_decim_1, taps_64_bpf_2k4_bw_2k},

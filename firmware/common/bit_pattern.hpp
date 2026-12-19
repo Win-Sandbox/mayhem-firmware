@@ -54,13 +54,25 @@ class BitPattern {
         const size_t maximum_hanning_distance = 0,
         const bool either_polarity = false)
         : code_{code},
-          mask_{(1ULL << code_length) - 1ULL},
+          mask_{code_length >= 64 ? ~0ULL : (1ULL << code_length) - 1ULL},
           maximum_hanning_distance_{maximum_hanning_distance},
           either_polarity_{either_polarity} {
     }
 
     bool operator()(const BitHistory& history, const size_t) const {
         const auto delta_bits = (history.value() ^ code_) & mask_;
+        // Exact synchronization patterns do not need a population count.
+        if (maximum_hanning_distance_ == 0)
+            return (delta_bits == 0) || (either_polarity_ && delta_bits == mask_);
+
+        // A single allowed mismatch only requires clearing the lowest set bit.
+        if (maximum_hanning_distance_ == 1) {
+            if ((delta_bits & (delta_bits - 1)) == 0)
+                return true;
+            const auto inverse_delta = delta_bits ^ mask_;
+            return either_polarity_ && ((inverse_delta & (inverse_delta - 1)) == 0);
+        }
+
         const size_t count = __builtin_popcountll(delta_bits);
         if (count <= maximum_hanning_distance_)
             return true;

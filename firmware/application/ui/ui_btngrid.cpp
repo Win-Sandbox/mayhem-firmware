@@ -86,7 +86,7 @@ void BtnGridView::set_parent_rect(const Rect new_parent_rect) {
     // Retain existing widgets when the geometry changes.
     while (menu_item_views.size() > displayed_max) {
         auto* item = menu_item_views.back().get();
-        if (item->drawn() && item->has_focus()) item->blur();
+        if (parent() && item->has_focus()) item->blur();
         remove_child(item);
         menu_item_views.pop_back();
     }
@@ -139,8 +139,10 @@ void BtnGridView::clear() {
     menu_items.clear();
 
     // TODO(u-foka): Clean up my mess, move this somewhere to clear memory when the view is not visible, but not to be confused with clearing the menu items...
-    for (auto& item : menu_item_views)
+    for (auto& item : menu_item_views) {
+        if (parent() && item->has_focus()) item->blur();
         remove_child(item.get());
+    }
 
     // clear vector, not using swap since it's causing capture to glitch/fault
     menu_item_views.clear();
@@ -256,6 +258,14 @@ bool BtnGridView::set_highlighted(int32_t new_value, bool force_update) {
         offset = 0;
         show_hide_arrows();
         if (force_update) update_items();
+        if (drawn()) {
+            for (const auto& item : menu_item_views) {
+                if (item->has_focus()) {
+                    focus();
+                    break;
+                }
+            }
+        }
         return false;
     }
     if (new_value < 0 || !displayed_max)
@@ -313,6 +323,9 @@ void BtnGridView::on_show() {
         this->reload_items();
     };
 
+    // A visibility change can show this view again without a resize.
+    if (menu_item_views.empty() && displayed_max)
+        set_parent_rect(parent_rect());
     reload_items();
 }
 
@@ -340,7 +353,7 @@ bool BtnGridView::on_key(const KeyEvent key) {
             return set_highlighted(highlighted_item - 1);
 
         case KeyEvent::Select:
-            if (!menu_items.empty() && highlighted_item < menu_items.size()) {
+            if (displayed_max && !menu_items.empty() && highlighted_item < menu_items.size()) {
                 if (menu_items[highlighted_item].on_select) {
                     menu_items[highlighted_item].on_select();
                 }

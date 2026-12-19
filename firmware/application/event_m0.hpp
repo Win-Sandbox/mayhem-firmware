@@ -47,6 +47,10 @@ constexpr auto EVT_MASK_APPLICATION = EVENT_MASK(6);
 constexpr auto EVT_MASK_LOCAL = EVENT_MASK(7);
 constexpr auto EVT_MASK_USB = EVENT_MASK(8);
 
+namespace ui {
+class NotificationView;
+}
+
 class EventDispatcher {
    public:
     EventDispatcher(
@@ -141,6 +145,7 @@ class EventDispatcher {
 
     static ui::Widget* touch_widget(ui::Widget* const w, ui::TouchEvent event);
 
+    friend class ui::NotificationView;  // Cancel touch capture before an entry expires.
     ui::Widget* captured_widget{nullptr};
 
     void on_touch_event(ui::TouchEvent event);

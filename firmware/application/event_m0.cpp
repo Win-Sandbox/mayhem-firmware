@@ -515,12 +515,16 @@ void EventDispatcher::on_touch_event(ui::TouchEvent event) {
      * action should occur.
      */
     if (event.type == ui::TouchEvent::Type::Start) {
+        // Hit testing already delivers Start, which may open or close a view.
         captured_widget = touch_widget(this->top_widget, event);
+        return;
     }
 
-    if (captured_widget) {
-        captured_widget->on_touch(event);
-    }
+    auto* target = captured_widget;
+    if (event.type == ui::TouchEvent::Type::End)
+        captured_widget = nullptr;
+    if (target)
+        target->on_touch(event);
 }
 
 ui::Widget* EventDispatcher::getTopWidget() {

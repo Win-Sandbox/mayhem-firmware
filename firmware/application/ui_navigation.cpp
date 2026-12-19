@@ -1103,6 +1103,8 @@ void NavigationView::update_view() {
     auto newSize = (is_top()) ? Size{size().width(), size().height() - 16} : size();  // if top(), then there is the info bar at the bottom, so leave space for it
     top_view->set_parent_rect({{0, 0}, newSize});
     focus();
+    // focus() may have opened a modal or popped the view.
+    if (view() != top_view) return;
     // A modal is never the top view, so it covers this whole view, and it
     // paints every pixel of its rect itself: filling the background first
     // would write the whole area twice.
@@ -1662,9 +1664,11 @@ ModalMessageView::ModalMessageView(
         add_child(&button_ok);
 
         button_ok.on_select = [this, &nav](Button&) {
+            // The first pop destroys this button and its lambda captures.
+            auto& navigation = nav;
             if (on_choice_) on_choice_(true);
-            nav.pop(false);  // Pop the modal.
-            nav.pop();       // Pop the underlying view.
+            navigation.pop(false);
+            navigation.pop();
         };
     }
 }

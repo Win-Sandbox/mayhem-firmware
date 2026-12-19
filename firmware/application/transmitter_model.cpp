@@ -109,7 +109,7 @@ void TransmitterModel::set_antenna_bias() {
 
 void TransmitterModel::enable() {
     if (portapack::persistent_memory::config_tx_disabled()) {
-        radio::disable();
+        disable();
 
         TXDisabledMessage message;
         EventDispatcher::send_message(message);
@@ -126,9 +126,11 @@ void TransmitterModel::enable() {
     update_sampling_rate();
     update_tx_gain();
 
-    signal_token_tick_second = rtc_time::signal_tick_second += [this]() {
-        this->on_tick_second();
-    };
+    if (!signal_token_tick_second) {
+        signal_token_tick_second = rtc_time::signal_tick_second += [this]() {
+            this->on_tick_second();
+        };
+    }
 
     if (portapack::persistent_memory::stealth_mode()) {
         DisplaySleepMessage message;
@@ -142,6 +144,7 @@ void TransmitterModel::disable() {
     radio::disable();
 
     rtc_time::signal_tick_second -= signal_token_tick_second;
+    signal_token_tick_second = 0;
 }
 
 bool TransmitterModel::is_enabled() const {

@@ -1,5 +1,6 @@
 #include "ui_notifications.hpp"
 
+#include "i2cdevmanager.hpp"
 #include "ui_navigation.hpp"
 
 extern ui::SystemView* system_view_ptr;
@@ -86,7 +87,7 @@ void NotificationView::on_tick_second() {
     bool changed = false;
     for (size_t i = 0; i < notification_views_.size();) {
         if (notification_views_[i]->entry()->increase_time(1000)) {
-            notification_views_.erase(notification_views_.begin() + i);
+            erase_notification(i);
             changed = true;
         } else {
             i++;
@@ -98,8 +99,24 @@ void NotificationView::on_tick_second() {
     }
 }
 
+void NotificationView::erase_notification(size_t index) {
+    auto* entry = notification_views_[index].get();
+    auto* dispatcher = i2cdev::I2CDevManager::get_event_dispatcher();
+    for (auto* child : entry->children()) {
+        if (dispatcher && dispatcher->captured_widget == child)
+            dispatcher->captured_widget = nullptr;
+        if (child->has_focus()) {
+            child->blur();
+            nav_.focus();
+        }
+    }
+
+    // remove_child calls set_parent on the entry, so it must still be alive.
+    remove_child(entry);
+    notification_views_.erase(notification_views_.begin() + index);
+}
+
 void NotificationView::rearrange_notifications() {
-    size_t count = children().size();
     while (children().size() > 0) {
         remove_child(children().back());
     }
@@ -118,7 +135,7 @@ void NotificationView::rearrange_notifications() {
 
     // Same count: the rect is unchanged and the re-added entries, already dirty,
     // repaint all of it, so this view's own background fill is skipped.
-    if (count != children().size()) {
+    if (parent_rect().height() != index * entry_height) {
         set_parent_rect({UI_POS_X(0), UI_POS_Y(0), UI_POS_MAXWIDTH, (Coord)(notification_views_.size() * entry_height)});
         // refresh screen!!!
         system_view_ptr->set_dirty();
@@ -127,7 +144,7 @@ void NotificationView::rearrange_notifications() {
 
 void NotificationView::add_notification(NotificationEntry entry) {
     if (notification_views_.size() >= max_notifications) {
-        notification_views_.erase(notification_views_.begin());
+        erase_notification(0);
     }
     entry.id = ++curr_not_id;
     notification_views_.push_back(std::make_unique<NotificationEntryView>(std::move(entry), this));
@@ -148,7 +165,7 @@ void NotificationView::remove_notification(uint16_t id) {
     }
 
     if (found) {
-        notification_views_.erase(notification_views_.begin() + found_index);
+        erase_notification(found_index);
         rearrange_notifications();
     }
 }

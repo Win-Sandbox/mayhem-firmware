@@ -79,6 +79,7 @@ class NotificationView : public View {
 
    private:
     void on_tick_second();
+    void erase_notification(size_t index);
     void rearrange_notifications();
 
     NavigationView& nav_;

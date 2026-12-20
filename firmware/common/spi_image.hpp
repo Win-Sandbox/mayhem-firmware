@@ -133,6 +133,8 @@ constexpr image_tag_t image_tag_vdl2_rx{'P', 'V', 'D', 'L'};
 constexpr image_tag_t image_tag_subghz_chat{'P', 'C', 'H', 'T'};
 constexpr image_tag_t image_tag_gsm_rx{'P', 'G', 'S', 'M'};
 constexpr image_tag_t image_tag_lte_rx{'P', 'L', 'T', 'E'};
+constexpr image_tag_t image_tag_uat_rx{'P', 'U', 'A', 'T'};
+constexpr image_tag_t image_tag_selcal_rx{'P', 'S', 'C', 'L'};
 
 constexpr image_tag_t image_tag_noop{'P', 'N', 'O', 'P'};
 

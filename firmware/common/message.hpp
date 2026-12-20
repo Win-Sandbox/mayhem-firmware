@@ -202,6 +202,8 @@ class Message {
         LteRxConfigure = 141,
         LteCell = 142,
         LteTelemetry = 143,
+        UatFrame = 144,
+        SelcalCode = 145,
         MAX
     };
 
@@ -691,14 +693,17 @@ class ADSBFrameMessage : public Message {
    public:
     constexpr ADSBFrameMessage(
         const adsb::ADSBFrame& frame,
-        const uint32_t amp)
+        const uint32_t amp,
+        const uint8_t corrected_bits = 0)
         : Message{ID::ADSBFrame},
           frame{frame},
-          amp(amp) {
+          amp(amp),
+          corrected_bits{corrected_bits} {
     }
 
     adsb::ADSBFrame frame;
     uint32_t amp;
+    uint8_t corrected_bits{0};
 };
 
 class AFSKDataMessage : public Message {
@@ -2197,33 +2202,55 @@ class VorRxConfigureMessage : public Message {
     bool enabled{true};
 };
 
+enum class NavSignalMode : uint8_t {
+    None = 0,
+    VOR = 1,
+    ILS_LOC = 2,
+    ILS_GS = 3,
+    MarkerOuter = 4,
+    MarkerMiddle = 5,
+    MarkerInner = 6,
+};
+
 class VorRxStatusDataMessage : public Message {
    public:
-    constexpr VorRxStatusDataMessage(
+    VorRxStatusDataMessage(
         uint16_t phase_deg = 0,
         uint16_t radial_deg = 0,
         uint16_t reference_level = 0,
         uint16_t variable_level = 0,
         uint8_t quality = 0,
         bool valid = false,
-        bool to_from = false)
+        bool to_from = false,
+        int16_t ddm_milli = 0,
+        uint8_t signal_mode = 0,
+        const char* ident_str = "")
         : Message{ID::VorRxStatusData},
           phase_deg{phase_deg},
           radial_deg{radial_deg},
           reference_level{reference_level},
           variable_level{variable_level},
+          ddm_milli{ddm_milli},
           quality{quality},
+          signal_mode{signal_mode},
           valid{valid},
           to_from{to_from} {
+        size_t i = 0;
+        for (; ident_str && ident_str[i] && i < sizeof(ident) - 1; ++i)
+            ident[i] = ident_str[i];
+        ident[i] = '\0';
     }
 
     uint16_t phase_deg{0};
     uint16_t radial_deg{0};
     uint16_t reference_level{0};
     uint16_t variable_level{0};
+    int16_t ddm_milli{0};  // ILS DDM * 1000 (+ = Fly Right / Fly Up)
     uint8_t quality{0};
+    uint8_t signal_mode{0};  // NavSignalMode
     bool valid{false};
     bool to_from{false};
+    char ident[8]{};  // Decoded 1020 Hz Morse station ID
 };
 
 class VorTxConfigureMessage : public Message {
@@ -2316,7 +2343,7 @@ struct RDSGroupMessage : public Message {
 
 // One AVLC frame from VHF Data Link mode 2 (vdl2_rx), FCS checked and taken off.
 struct VDL2FrameMessage : public Message {
-    static constexpr size_t MAX_LENGTH = 320;
+    static constexpr size_t MAX_LENGTH = 480;
 
     constexpr VDL2FrameMessage()
         : Message{ID::VDL2Frame} {}
@@ -2325,6 +2352,7 @@ struct VDL2FrameMessage : public Message {
     int16_t offset_hz{0};  // carrier offset seen at the sync
     uint8_t data[MAX_LENGTH]{};
 };
+static_assert(sizeof(VDL2FrameMessage) <= Message::MAX_SIZE, "VDL2FrameMessage exceeds Message::MAX_SIZE");
 
 // One CC1101 packet for the Sub-GHz chat (subghz_chat), CRC checked.
 struct SubGhzChatPacketMessage : public Message {
@@ -2722,4 +2750,31 @@ struct LteTelemetryMessage : public Message {
     int8_t snr_db;
     bool signal_present;
 };
+
+// One FEC-corrected UAT 978 MHz frame (ADS-B Basic 18 B / Long 34 B / Ground Uplink 432 B).
+struct UatFrameMessage : public Message {
+    static constexpr size_t MAX_LENGTH = 432;
+
+    constexpr UatFrameMessage()
+        : Message{ID::UatFrame} {}
+
+    uint16_t length{0};
+    uint16_t rssi{0};
+    int16_t freq_offset_hz{0};
+    uint8_t is_uplink{0};
+    uint8_t rs_errors{0};
+    uint8_t data[MAX_LENGTH]{};
+};
+static_assert(sizeof(UatFrameMessage) <= Message::MAX_SIZE, "UatFrameMessage exceeds Message::MAX_SIZE");
+
+// One decoded 4-character ICAO SELCAL code (A-S tone pairs, e.g. "AB-CD").
+struct SelcalCodeMessage : public Message {
+    constexpr SelcalCodeMessage()
+        : Message{ID::SelcalCode} {}
+
+    uint16_t snr_db10{0};
+    uint8_t valid{0};
+    char code[5]{};  // 4 ICAO SELCAL letters + NUL
+};
+static_assert(sizeof(SelcalCodeMessage) <= Message::MAX_SIZE, "SelcalCodeMessage exceeds Message::MAX_SIZE");
 #endif /*__MESSAGE_H__*/

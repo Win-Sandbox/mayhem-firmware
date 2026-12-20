@@ -966,6 +966,11 @@ error:
     return CH_FAILED;
 }
 
+#define SDC_LLD_MAX_BLOCKS (LPC_SDC_SDIO_DESCRIPTOR_COUNT * LPC_SDC_SDIO_MAX_DESCRIPTOR_BYTES / MMCSD_BLOCK_SIZE)
+
+/* SDC callers serialize access, including use of this DMA bounce buffer. */
+static uint32_t sdc_unaligned_bounce[MMCSD_BLOCK_SIZE / sizeof(uint32_t)];
+
 /**
  * @brief   Reads one or more blocks.
  *
@@ -982,20 +987,26 @@ error:
  */
 bool_t sdc_lld_read(SDCDriver* sdcp, uint32_t startblk, uint8_t* buf, uint32_t n) {
     if (((uintptr_t)buf & 3U) != 0) {
-        /* SDC callers serialize access, including use of this DMA buffer. */
-        static uint32_t bounce[MMCSD_BLOCK_SIZE / sizeof(uint32_t)];
-
         while (n > 0) {
-            if (sdc_lld_read_aligned(sdcp, startblk, (uint8_t*)bounce, 1))
+            if (sdc_lld_read_aligned(sdcp, startblk, (uint8_t*)sdc_unaligned_bounce, 1))
                 return CH_FAILED;
-            memcpy(buf, bounce, MMCSD_BLOCK_SIZE);
+            memcpy(buf, sdc_unaligned_bounce, MMCSD_BLOCK_SIZE);
             buf += MMCSD_BLOCK_SIZE;
             startblk++;
             n--;
         }
         return CH_SUCCESS;
     }
-    return sdc_lld_read_aligned(sdcp, startblk, buf, n);
+
+    while (n > 0) {
+        const uint32_t chunk = (n > SDC_LLD_MAX_BLOCKS) ? SDC_LLD_MAX_BLOCKS : n;
+        if (sdc_lld_read_aligned(sdcp, startblk, buf, chunk))
+            return CH_FAILED;
+        buf += chunk * MMCSD_BLOCK_SIZE;
+        startblk += chunk;
+        n -= chunk;
+    }
+    return CH_SUCCESS;
 }
 
 /**
@@ -1013,7 +1024,27 @@ bool_t sdc_lld_read(SDCDriver* sdcp, uint32_t startblk, uint8_t* buf, uint32_t n
  * @notapi
  */
 bool_t sdc_lld_write(SDCDriver* sdcp, uint32_t startblk, const uint8_t* buf, uint32_t n) {
-    return sdc_lld_write_aligned(sdcp, startblk, buf, n);
+    if (((uintptr_t)buf & 3U) != 0) {
+        while (n > 0) {
+            memcpy(sdc_unaligned_bounce, buf, MMCSD_BLOCK_SIZE);
+            if (sdc_lld_write_aligned(sdcp, startblk, (const uint8_t*)sdc_unaligned_bounce, 1))
+                return CH_FAILED;
+            buf += MMCSD_BLOCK_SIZE;
+            startblk++;
+            n--;
+        }
+        return CH_SUCCESS;
+    }
+
+    while (n > 0) {
+        const uint32_t chunk = (n > SDC_LLD_MAX_BLOCKS) ? SDC_LLD_MAX_BLOCKS : n;
+        if (sdc_lld_write_aligned(sdcp, startblk, buf, chunk))
+            return CH_FAILED;
+        buf += chunk * MMCSD_BLOCK_SIZE;
+        startblk += chunk;
+        n -= chunk;
+    }
+    return CH_SUCCESS;
 }
 
 /**

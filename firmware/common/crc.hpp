@@ -134,10 +134,18 @@ class CRC {
     }
 
     void process_bits_msb_first(value_type bits, size_t bit_count) {
+        if (bit_count == 0) {
+            return;
+        }
         constexpr auto digits = std::numeric_limits<value_type>::digits;
         constexpr auto mask = static_cast<value_type>(1) << (digits - 1);
 
-        bits <<= (std::numeric_limits<value_type>::digits - bit_count);
+        if (bit_count > digits) {
+            bit_count = digits;
+        }
+        if (bit_count < digits) {
+            bits <<= (digits - bit_count);
+        }
         for (size_t i = bit_count; i > 0; --i, bits <<= 1) {
             process_bit(static_cast<bool>(bits & mask));
         }
@@ -188,20 +196,43 @@ class Adler32 {
     }
 };
 
-static const unsigned char parity_numbits[256] = {
-    0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4, 1, 2, 2, 3, 2, 3, 3, 4, 2, 3, 3, 4, 3, 4, 4, 5,
-    1, 2, 2, 3, 2, 3, 3, 4, 2, 3, 3, 4, 3, 4, 4, 5, 2, 3, 3, 4, 3, 4, 4, 5, 3, 4, 4, 5, 4, 5, 5, 6,
-    1, 2, 2, 3, 2, 3, 3, 4, 2, 3, 3, 4, 3, 4, 4, 5, 2, 3, 3, 4, 3, 4, 4, 5, 3, 4, 4, 5, 4, 5, 5, 6,
-    2, 3, 3, 4, 3, 4, 4, 5, 3, 4, 4, 5, 4, 5, 5, 6, 3, 4, 4, 5, 4, 5, 5, 6, 4, 5, 5, 6, 5, 6, 6, 7,
-    1, 2, 2, 3, 2, 3, 3, 4, 2, 3, 3, 4, 3, 4, 4, 5, 2, 3, 3, 4, 3, 4, 4, 5, 3, 4, 4, 5, 4, 5, 5, 6,
-    2, 3, 3, 4, 3, 4, 4, 5, 3, 4, 4, 5, 4, 5, 5, 6, 3, 4, 4, 5, 4, 5, 5, 6, 4, 5, 5, 6, 5, 6, 6, 7,
-    2, 3, 3, 4, 3, 4, 4, 5, 3, 4, 4, 5, 4, 5, 5, 6, 3, 4, 4, 5, 4, 5, 5, 6, 4, 5, 5, 6, 5, 6, 6, 7,
-    3, 4, 4, 5, 4, 5, 5, 6, 4, 5, 5, 6, 5, 6, 6, 7, 4, 5, 5, 6, 5, 6, 6, 7, 5, 6, 6, 7, 6, 7, 7, 8};
+// Compact nibble-table IEEE 802.3 CRC-32 (reflected polynomial 0xEDB88320).
+// Matches zlib.crc32 and CRC<32, true, true>{0x04c11db7, 0xffffffff, 0xffffffff}
+// using 64 bytes of ROM instead of bit-by-bit loops.
+inline uint32_t crc32_ieee(const void* const data, const size_t length, const uint32_t initial = 0) {
+    static constexpr uint32_t table[16] = {
+        0x00000000U,
+        0x1DB71064U,
+        0x3B6E20C8U,
+        0x26D930ACU,
+        0x76DC4190U,
+        0x6B6B51F4U,
+        0x4DB26158U,
+        0x5005713CU,
+        0xEDB88320U,
+        0xF00F9344U,
+        0xD6D6A3E8U,
+        0xCB61B38CU,
+        0x9B64C2B0U,
+        0x86D3D2D4U,
+        0xA00AE278U,
+        0xBDBDF21CU,
+    };
+
+    uint32_t crc = ~initial;
+    const auto* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < length; ++i) {
+        crc ^= p[i];
+        crc = (crc >> 4) ^ table[crc & 0x0FU];
+        crc = (crc >> 4) ^ table[crc & 0x0FU];
+    }
+    return ~crc;
+}
 
 class ParityCheck {
    public:
     static bool parity_check(uint8_t ch, uint8_t pbitpos = 1) {
-        return ((parity_numbits[ch] & pbitpos) != 0);
+        return ((static_cast<uint8_t>(__builtin_popcount(ch)) & pbitpos) != 0);
     }
 };
 

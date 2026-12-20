@@ -281,7 +281,7 @@ int BCHCode::decode(int recd[]) {
                     retval = 1;
                 }
             }
-        } else if (s[2] != -1) {  // Error detection
+        } else {  // Error detection
             retval = 1;
         }
     }

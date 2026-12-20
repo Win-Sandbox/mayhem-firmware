@@ -168,6 +168,9 @@ Optional<Reading> Packet::reading_toyota() const {
 }
 
 Optional<Reading> Packet::reading_ford() const {
+    if (decoder_.symbols_count() < 64)
+        return {};
+
     /*
      * Ford TPMS - FSK Manchester
      * 64 bits with simple checksum
@@ -205,6 +208,9 @@ Optional<Reading> Packet::reading_ford() const {
 }
 
 Optional<Reading> Packet::reading_citroen() const {
+    if (decoder_.symbols_count() < 80)
+        return {};
+
     /*
      * Citroen TPMS - FSK Manchester
      * 80 bits with XOR checksum
@@ -318,6 +324,9 @@ Optional<Reading> Packet::reading_hyundai_vdo() const {
 }
 
 Optional<Reading> Packet::reading_nissan() const {
+    if (decoder_.symbols_count() < 37)
+        return {};
+
     /*
      * Nissan TPMS - FSK Manchester
      * 37 bits
@@ -356,6 +365,9 @@ Optional<Reading> Packet::reading_nissan() const {
 }
 
 Optional<Reading> Packet::reading_abarth124() const {
+    if (decoder_.symbols_count() < 72)
+        return {};
+
     /*
      * Abarth 124 Spider / VDO TG1C - FSK Manchester
      * 72 bits with XOR checksum
@@ -385,6 +397,9 @@ Optional<Reading> Packet::reading_abarth124() const {
 }
 
 Optional<Reading> Packet::reading_jansite() const {
+    if (decoder_.symbols_count() < 56)
+        return {};
+
     /*
      * Jansite TPMS - FSK Manchester
      * 56 bits (no reliable checksum)
@@ -408,6 +423,9 @@ Optional<Reading> Packet::reading_jansite() const {
 }
 
 Optional<Reading> Packet::reading_jansite_solar() const {
+    if (decoder_.symbols_count() < 88)
+        return {};
+
     /*
      * Jansite Solar TPMS - FSK Manchester
      * 88 bits with CRC-16
@@ -458,6 +476,9 @@ Optional<Reading> Packet::reading_jansite_solar() const {
 }
 
 Optional<Reading> Packet::reading_kia() const {
+    if (decoder_.symbols_count() < 72)
+        return {};
+
     /*
      * Kia TPMS - FSK Manchester
      * 138 bits (after 16-bit preamble) with CRC-8
@@ -500,6 +521,9 @@ Optional<Reading> Packet::reading_kia() const {
 }
 
 Optional<Reading> Packet::reading_elantra2012() const {
+    if (decoder_.symbols_count() < 64)
+        return {};
+
     /*
      * Elantra 2012 / TRW - FSK Manchester
      * 64 bits with CRC-8
@@ -548,6 +572,9 @@ Optional<Reading> Packet::reading_pmv107j() const {
 }
 
 Optional<Reading> Packet::reading_renault_0435r() const {
+    if (decoder_.symbols_count() < 72)
+        return {};
+
     /*
      * Renault 0435R - FSK Manchester
      * 72 bits with XOR checksum

@@ -32,8 +32,12 @@ size_t make_bitstream(std::string& fragments) {
     uint8_t byte = 0;
     size_t bitstream_length = 0;
     uint8_t* bitstream = shared_memory.bb_data.data;
+    constexpr size_t max_bits = sizeof(shared_memory.bb_data.data) * 8;
 
     for (auto c : fragments) {
+        if (bitstream_length >= max_bits)
+            break;
+
         byte <<= 1;
         if (c != '0')
             byte |= 1;
@@ -46,7 +50,7 @@ size_t make_bitstream(std::string& fragments) {
 
     // Finish last byte if needed
     size_t padding = 8 - (bitstream_length & 7);
-    if (padding != 8) {
+    if (padding != 8 && (bitstream_length >> 3) < sizeof(shared_memory.bb_data.data)) {
         byte <<= padding;
         bitstream[(bitstream_length + padding - 1) >> 3] = byte;
         padding++;
@@ -56,8 +60,16 @@ size_t make_bitstream(std::string& fragments) {
 }
 
 void bitstream_append(size_t& bitstream_length, uint32_t bit_count, uint32_t bits) {
+    if (bit_count == 0 || bit_count > 32)
+        return;
+
+    constexpr size_t max_bytes = sizeof(shared_memory.bb_data.data);
+    constexpr size_t max_bits = max_bytes * 8;
+    if (bitstream_length >= max_bits)
+        return;
+
     uint8_t* bitstream = shared_memory.bb_data.data;
-    uint32_t bit_mask = 1 << (bit_count - 1);
+    uint32_t bit_mask = 1U << (bit_count - 1);
     uint32_t bit_index;
     uint8_t byte = 0;
 
@@ -66,9 +78,9 @@ void bitstream_append(size_t& bitstream_length, uint32_t bit_count, uint32_t bit
 
     bit_index = 7 - (bitstream_length & 7);
 
-    for (size_t i = 0; i < bit_count; i++) {
+    for (size_t i = 0; i < bit_count && bitstream_length < max_bits; i++) {
         if (bits & bit_mask)
-            byte |= (1 << bit_index);
+            byte |= (1U << bit_index);
 
         if (!bit_index) {
             bitstream[bitstream_length >> 3] = byte;
@@ -81,7 +93,8 @@ void bitstream_append(size_t& bitstream_length, uint32_t bit_count, uint32_t bit
         bitstream_length++;
     }
 
-    bitstream[bitstream_length >> 3] = byte;
+    if ((bitstream_length & 7) && (bitstream_length >> 3) < max_bytes)
+        bitstream[bitstream_length >> 3] = byte;
 }
 
 } /* namespace encoders */

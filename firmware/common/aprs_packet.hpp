@@ -57,18 +57,24 @@ class APRSPacket {
     }
 
     void set(const size_t index, const uint8_t data) {
+        if (index >= sizeof(payload)) {
+            return;
+        }
         payload[index] = data;
 
         if (index + 1 > payload_size) {
-            payload_size = index + 1;
+            payload_size = static_cast<uint16_t>(index + 1);
         }
     }
 
     uint32_t operator[](const size_t index) const {
+        if (index >= payload_size || index >= sizeof(payload)) {
+            return 0;
+        }
         return payload[index];
     }
 
-    uint8_t size() const {
+    uint16_t size() const {
         return payload_size;
     }
 
@@ -82,8 +88,11 @@ class APRSPacket {
 
     uint64_t get_source() {
         uint64_t source = 0x0;
+        if (payload_size < SOURCE_START + ADDRESS_SIZE) {
+            return source;
+        }
 
-        for (uint8_t i = SOURCE_START; i < SOURCE_START + ADDRESS_SIZE; i++) {
+        for (size_t i = SOURCE_START; i < SOURCE_START + ADDRESS_SIZE; i++) {
             source |= (((uint64_t)payload[i]) << ((i - SOURCE_START) * 8));
         }
 
@@ -101,19 +110,23 @@ class APRSPacket {
     }
 
     std::string get_digipeaters_formatted() {
-        uint8_t position = DIGIPEATER_START;
+        if (payload_size <= 2) {
+            return "";
+        }
+        size_t position = DIGIPEATER_START;
         bool has_more = parse_address(SOURCE_START, REPEATER);
         if (!has_more) {
             return "";
         }
+        const size_t limit = payload_size - 2;
         std::string repeaters = ",";
-        while (has_more) {
+        while (has_more && position + ADDRESS_SIZE <= limit) {
             has_more = parse_address(position, REPEATER);
             repeaters += std::string(address_buffer);
 
             position += ADDRESS_SIZE;
 
-            if (has_more) {
+            if (has_more && position + ADDRESS_SIZE <= limit) {
                 repeaters += ",";
             }
         }
@@ -122,10 +135,14 @@ class APRSPacket {
     }
 
     uint8_t get_number_of_digipeaters() {
-        uint8_t position = DIGIPEATER_START;
+        if (payload_size <= 2) {
+            return 0;
+        }
+        size_t position = DIGIPEATER_START;
         bool has_more = parse_address(SOURCE_START, REPEATER);
+        const size_t limit = payload_size - 2;
         uint8_t repeaters = 0;
-        while (has_more) {
+        while (has_more && position + ADDRESS_SIZE <= limit) {
             has_more = parse_address(position, REPEATER);
             position += ADDRESS_SIZE;
             repeaters++;
@@ -134,13 +151,21 @@ class APRSPacket {
         return repeaters;
     }
 
-    uint8_t get_information_start_index() {
-        return DIGIPEATER_START + (get_number_of_digipeaters() * ADDRESS_SIZE) + 2;
+    size_t get_information_start_index() {
+        const size_t start = DIGIPEATER_START + (static_cast<size_t>(get_number_of_digipeaters()) * ADDRESS_SIZE) + 2;
+        if (payload_size <= 2) {
+            return 0;
+        }
+        const size_t limit = payload_size - 2;
+        return start <= limit ? start : limit;
     }
 
     std::string get_information_text_formatted() {
         std::string information_text = "";
-        for (uint8_t i = get_information_start_index(); i < payload_size - 2; i++) {
+        if (payload_size <= 2) {
+            return information_text;
+        }
+        for (size_t i = get_information_start_index(); i < static_cast<size_t>(payload_size - 2); i++) {
             information_text += payload[i];
         }
 
@@ -155,9 +180,12 @@ class APRSPacket {
 
     char get_data_type_identifier() {
         char ident = '\0';
-        for (uint8_t i = get_information_start_index(); i < payload_size - 2; i++) {
-            ident = payload[i];
-            break;
+        if (payload_size <= 2) {
+            return ident;
+        }
+        const size_t start = get_information_start_index();
+        if (start < static_cast<size_t>(payload_size - 2)) {
+            ident = payload[start];
         }
         return ident;
     }
@@ -177,7 +205,11 @@ class APRSPacket {
     }
 
     aprs_pos get_position() {
-        aprs::aprs_pos pos;
+        aprs::aprs_pos pos{};
+
+        if (payload_size < APRS_MIN_LENGTH) {
+            return pos;
+        }
 
         char ident = get_data_type_identifier();
         std::string info_text = get_information_text_formatted();
@@ -255,21 +287,21 @@ class APRSPacket {
     const uint8_t ADDRESS_SIZE = 7;
 
     bool valid_checksum = false;
-    uint8_t payload[256];
-    char address_buffer[15];
-    uint8_t payload_size = 0;
+    uint8_t payload[256]{};
+    char address_buffer[15]{};
+    uint16_t payload_size = 0;
     Timestamp timestamp_{};
 
     float parse_lat_str_cmp(const std::string& lat_str) {
-        return 90.0 - ((lat_str.at(0) - 33) * (91 * 91 * 91) + (lat_str.at(1) - 33) * (91 * 91) + (lat_str.at(2) - 33) * 91 + (lat_str.at(3))) / 380926.0;
+        return 90.0 - ((lat_str.at(0) - 33) * (91 * 91 * 91) + (lat_str.at(1) - 33) * (91 * 91) + (lat_str.at(2) - 33) * 91 + (lat_str.at(3) - 33)) / 380926.0;
     }
 
     float parse_lng_str_cmp(const std::string& lng_str) {
-        return -180.0 + ((lng_str.at(0) - 33) * (91 * 91 * 91) + (lng_str.at(1) - 33) * (91 * 91) + (lng_str.at(2) - 33) * 91 + (lng_str.at(3))) / 190463.0;
+        return -180.0 + ((lng_str.at(0) - 33) * (91 * 91 * 91) + (lng_str.at(1) - 33) * (91 * 91) + (lng_str.at(2) - 33) * 91 + (lng_str.at(3) - 33)) / 190463.0;
     }
 
     uint8_t parse_digits(const std::string& str) {
-        if (str.at(0) == ' ') {
+        if (str.empty() || str.at(0) == ' ') {
             return 0;
         }
         uint8_t end = str.find_last_not_of(' ') + 1;
@@ -364,31 +396,35 @@ class APRSPacket {
         pos.latitude = parse_lat_str(lat_str);
 
         float lng = 0.0;
-        uint8_t information_start = get_information_start_index() + 1;
-        for (uint8_t i = information_start; i < information_start + 3 && i < payload_size - 2; i++) {
-            uint8_t ascii = payload[i];
-
-            if (i - information_start == 0) {  // deg
-                ascii -= 28;
-                ascii += lng_offset;
-
-                if (ascii >= 180 && ascii <= 189) {
-                    ascii -= 80;
-                } else if (ascii >= 190 && ascii <= 199) {
-                    ascii -= 190;
+        if (payload_size > 2) {
+            size_t information_start = get_information_start_index() + 1;
+            for (size_t i = information_start; i < information_start + 3 && i < static_cast<size_t>(payload_size - 2); i++) {
+                uint8_t ascii = payload[i];
+                if (ascii < 28) {
+                    continue;
                 }
 
-                lng += ascii;
-            } else if (i - information_start == 1) {  // min
-                ascii -= 28;
-                if (ascii >= 60) {
-                    ascii -= 60;
-                }
-                lng += ascii / 60.0;
-            } else if (i - information_start == 2) {  // hundredth minutes
-                ascii -= 28;
+                if (i - information_start == 0) {  // deg
+                    uint16_t deg = static_cast<uint16_t>(ascii - 28) + lng_offset;
 
-                lng += (ascii / 100.0) / 60.0;
+                    if (deg >= 180 && deg <= 189) {
+                        deg -= 80;
+                    } else if (deg >= 190 && deg <= 199) {
+                        deg -= 190;
+                    }
+
+                    lng += deg;
+                } else if (i - information_start == 1) {  // min
+                    ascii -= 28;
+                    if (ascii >= 60) {
+                        ascii -= 60;
+                    }
+                    lng += ascii / 60.0;
+                } else if (i - information_start == 2) {  // hundredth minutes
+                    ascii -= 28;
+
+                    lng += (ascii / 100.0) / 60.0;
+                }
             }
         }
 
@@ -437,42 +473,50 @@ class APRSPacket {
         return 0;  // not technical definition, but the other case is invalid
     }
 
-    bool parse_address(uint8_t start, ADDRESS_TYPE address_type) {
+    bool parse_address(size_t start, ADDRESS_TYPE address_type) {
         uint8_t byte = 0;
-        uint8_t has_more = false;
+        bool has_more = false;
         uint8_t ssid = 0;
-        uint8_t buffer_index = 0;
+        size_t buffer_index = 0;
 
-        for (uint8_t i = start; i < start + ADDRESS_SIZE && i < payload_size - 2; i++) {
-            byte = payload[i];
+        if (payload_size > 2) {
+            const size_t limit = payload_size - 2;
+            for (size_t i = start; i < start + ADDRESS_SIZE && i < limit; i++) {
+                byte = payload[i];
 
-            if (i - start == 6) {
-                has_more = (byte & 0x1) == 0;
-                ssid = (byte >> 1) & 0x0F;
+                if (i - start == 6) {
+                    has_more = (byte & 0x1) == 0;
+                    ssid = (byte >> 1) & 0x0F;
 
-                if (ssid != 0 || address_type == REPEATER) {
-                    address_buffer[buffer_index++] = '-';
+                    if (ssid != 0 || address_type == REPEATER) {
+                        if (buffer_index < sizeof(address_buffer) - 1) {
+                            address_buffer[buffer_index++] = '-';
+                        }
 
-                    if (ssid < 10) {
-                        address_buffer[buffer_index++] = '0' + ssid;
-                        address_buffer[buffer_index++] = '\0';
-                    } else {
-                        address_buffer[buffer_index++] = '1';
-                        address_buffer[buffer_index++] = '0' + ssid - 10;
-                        address_buffer[buffer_index++] = '\0';
+                        if (ssid < 10) {
+                            if (buffer_index < sizeof(address_buffer) - 1) {
+                                address_buffer[buffer_index++] = '0' + ssid;
+                            }
+                        } else {
+                            if (buffer_index < sizeof(address_buffer) - 1) {
+                                address_buffer[buffer_index++] = '1';
+                            }
+                            if (buffer_index < sizeof(address_buffer) - 1) {
+                                address_buffer[buffer_index++] = '0' + ssid - 10;
+                            }
+                        }
                     }
                 } else {
-                    address_buffer[buffer_index++] = '\0';
-                }
-            } else {
-                byte >>= 1;
+                    byte >>= 1;
 
-                if (byte != ' ') {
-                    address_buffer[buffer_index++] = byte;
+                    if (byte != ' ' && buffer_index < sizeof(address_buffer) - 1) {
+                        address_buffer[buffer_index++] = byte;
+                    }
                 }
             }
         }
 
+        address_buffer[buffer_index] = '\0';
         return has_more;
     }
 };

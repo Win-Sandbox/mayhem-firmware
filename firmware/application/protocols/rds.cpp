@@ -57,10 +57,13 @@ uint8_t b2b(const bool in) {
 RDSGroup make_0B_group(const uint16_t PI_code, const bool TP, const uint8_t PTY, const bool TA, const bool MS, const bool DI, const uint8_t C, const std::string chars) {
     RDSGroup group;
 
+    const uint8_t c0 = chars.size() > 0 ? static_cast<uint8_t>(chars[0]) : ' ';
+    const uint8_t c1 = chars.size() > 1 ? static_cast<uint8_t>(chars[1]) : ' ';
+
     group.block[0] = PI_code;
     group.block[1] = (0x0 << 12) | (1 << 11) | (b2b(TP) << 10) | ((PTY & 0x1F) << 5) | (b2b(TA) << 4) | (b2b(MS) << 3) | (b2b(DI) << 2) | (C & 3);
     group.block[2] = PI_code;
-    group.block[3] = (chars[0] << 8) | chars[1];
+    group.block[3] = (c0 << 8) | c1;
 
     return group;
 }
@@ -69,10 +72,15 @@ RDSGroup make_0B_group(const uint16_t PI_code, const bool TP, const uint8_t PTY,
 RDSGroup make_2A_group(const uint16_t PI_code, const bool TP, const uint8_t PTY, const bool AB, const uint8_t segment, const std::string chars) {
     RDSGroup group;
 
+    const uint8_t c0 = chars.size() > 0 ? static_cast<uint8_t>(chars[0]) : ' ';
+    const uint8_t c1 = chars.size() > 1 ? static_cast<uint8_t>(chars[1]) : ' ';
+    const uint8_t c2 = chars.size() > 2 ? static_cast<uint8_t>(chars[2]) : ' ';
+    const uint8_t c3 = chars.size() > 3 ? static_cast<uint8_t>(chars[3]) : ' ';
+
     group.block[0] = PI_code;
     group.block[1] = (0x2 << 12) | (0 << 11) | (b2b(TP) << 10) | ((PTY & 0x1F) << 5) | (b2b(AB) << 4) | (segment & 15);
-    group.block[2] = (chars[0] << 8) | chars[1];
-    group.block[3] = (chars[2] << 8) | chars[3];
+    group.block[2] = (c0 << 8) | c1;
+    group.block[3] = (c2 << 8) | c3;
 
     return group;
 }
@@ -98,12 +106,15 @@ RDSGroup make_4A_group(const uint16_t PI_code, const bool TP, const uint8_t PTY,
 void gen_PSN(std::vector<RDSGroup>& frame, const std::string& psname, const RDS_flags* rds_flags) {
     uint8_t c;
     RDSGroup group;
+    std::string padded_psname = psname;
+    if (padded_psname.size() < 8)
+        padded_psname.append(8 - padded_psname.size(), ' ');
 
     frame.clear();
 
     // 4 groups with 2 PSN characters in each
     for (c = 0; c < 4; c++) {
-        group = make_0B_group(rds_flags->PI_code, rds_flags->TP, rds_flags->PTY, rds_flags->TA, rds_flags->MS, rds_flags->DI, c, psname.substr(c * 2, 2));
+        group = make_0B_group(rds_flags->PI_code, rds_flags->TP, rds_flags->PTY, rds_flags->TA, rds_flags->MS, rds_flags->DI, c, padded_psname.substr(c * 2, 2));
         group.block[0] = make_block(group.block[0], RDS_OFFSET_A);
         group.block[1] = make_block(group.block[1], RDS_OFFSET_B);
         group.block[2] = make_block(group.block[2], RDS_OFFSET_Cp);  // C' !
@@ -121,7 +132,8 @@ void gen_RadioText(std::vector<RDSGroup>& frame, const std::string& text, const 
 
     radiotext_buffer += 0x0D;
     rt_length = radiotext_buffer.length();
-    rt_length = (rt_length + 3) & 0xFC;
+    rt_length = (rt_length + 3) & ~size_t{3};
+    radiotext_buffer.resize(rt_length, ' ');
 
     group_count = rt_length >> 2;  // 4 characters per group
 

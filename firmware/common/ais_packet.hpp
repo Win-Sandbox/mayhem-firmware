@@ -59,7 +59,7 @@ struct LatLonBase {
     LatLonBase& operator=(const LatLonBase&) = default;
 
     int32_t normalized() const {
-        return static_cast<int32_t>(raw() << sign_extend_shift) / (1 << sign_extend_shift);
+        return static_cast<int32_t>(static_cast<uint32_t>(raw()) << sign_extend_shift) / (1 << sign_extend_shift);
     }
 
     int32_t raw() const {

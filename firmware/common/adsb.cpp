@@ -55,7 +55,7 @@ void encode_frame_id(ADSBFrame& frame, const uint32_t ICAO_address, const std::s
 
     // Translate and encode callsign
     for (c = 0; c < 8; c++) {
-        ch = callsign[c];
+        ch = (c < callsign.size()) ? callsign[c] : ' ';
 
         for (s = 0; s < 64; s++)
             if (ch == icao_id_lut[s]) break;
@@ -190,6 +190,8 @@ float cpr_mod(float a, float b) {
 }
 
 int cpr_NL_precise(float lat) {
+    if (lat >= 87.0f || lat <= -87.0f || !(lat > -87.0f && lat < 87.0f))
+        return 1;
     return (int)floor(2 * PI / acos(1 - ((1 - cos(PI / (2 * NZ))) / pow(cos(PI * lat / 180), 2))));
 }
 

@@ -479,7 +479,8 @@ uint8_t Packet::vaisala_descramble(const uint32_t pos) const {  // vaisala_descr
 GPS_data Packet::get_GPS_data() const {
     GPS_data result;
     if ((type_ == Type::Meteomodem_M10) || (type_ == Type::Meteomodem_M2K2)) {
-        result.alt = (reader_bi_m.read(22 * 8, 32) / 1000) - 48;
+        const int32_t alt = (reader_bi_m.read(22 * 8, 32) / 1000) - 48;
+        result.alt = alt > 0 ? static_cast<uint32_t>(alt) : 0;
         result.lat = reader_bi_m.read(14 * 8, 32) / ((1ULL << 32) / 360.0);
         result.lon = reader_bi_m.read(18 * 8, 32) / ((1ULL << 32) / 360.0);
     } else if (type_ == Type::Meteomodem_M20) {
@@ -510,7 +511,8 @@ GPS_data Packet::get_GPS_data() const {
 
         double_t R = a / sqrt(1 - e * e * sin(phi) * sin(phi));
 
-        result.alt = p / cos(phi) - R;
+        const double_t alt = p / cos(phi) - R;
+        result.alt = alt > 0.0 ? static_cast<uint32_t>(alt) : 0;
         result.lat = phi * 180 / PI;
         result.lon = lam * 180 / PI;
     } else if (type_ == Type::Meisei_iMS100) {
@@ -528,7 +530,8 @@ GPS_data Packet::get_GPS_data() const {
         if (mrz_latlon()) {
             result.lat = mrz_i32(MRZ_pos_lat) / 1e6;
             result.lon = mrz_i32(MRZ_pos_lon) / 1e6;
-            result.alt = mrz_i32(MRZ_pos_alt) / 100.0;
+            const int32_t alt = mrz_i32(MRZ_pos_alt) / 100;
+            result.alt = alt > 0 ? static_cast<uint32_t>(alt) : 0;
         } else {
             double_t X[3];
             for (int32_t k = 0; k < 3; k++)
@@ -547,7 +550,8 @@ GPS_data Packet::get_GPS_data() const {
 
             double_t R = a / sqrt(1 - e * e * sin(phi) * sin(phi));
 
-            result.alt = p / cos(phi) - R;
+            const double_t alt = p / cos(phi) - R;
+            result.alt = alt > 0.0 ? static_cast<uint32_t>(alt) : 0;
             result.lat = phi * 180 / PI;
             result.lon = lam * 180 / PI;
         }
@@ -601,13 +605,15 @@ uint32_t Packet::frame() const {
 uint8_t Packet::getFwVerM20() const {
     size_t pos_fw = 0x43;
     int flen = reader_bi_m.read(0, 8);
+    if (flen < 2)
+        return 0;
     if (flen != 0x45) {
         int auxLen = flen - 0x45;
         if (auxLen < 0) {
             pos_fw = flen - 2;
         }
     }
-    return reader_bi_m.read(pos_fw, 8);
+    return reader_bi_m.read(pos_fw * 8, 8);
 }
 
 float Packet::get_pressure() const {
@@ -641,7 +647,7 @@ temp_humid Packet::get_temp_humid() const {
     if (type_ == Type::Meteomodem_M10) {
         // https://github.com/projecthorus/radiosonde_auto_rx/blob/master/demod/mod/m10mod.c
         //  temp:
-        uint16_t ADC_Ti_raw = (reader_bi_m.read(0x49 * 8, 8) << 8) | reader_bi_m.read(0x48 * 8, 8) << 8;  // int.temp.diode, ref: 4095->1.5V
+        uint16_t ADC_Ti_raw = (reader_bi_m.read(0x49 * 8, 8) << 8) | reader_bi_m.read(0x48 * 8, 8);  // int.temp.diode, ref: 4095->1.5V
         if (ADC_Ti_raw != 0) {
             // internal
             float vti, ti;
@@ -731,12 +737,16 @@ temp_humid Packet::get_temp_humid() const {
 
         //-------------- populate calibytes (from getFrameConf)
 
-        uint8_t calfr = vaisala_descramble(pos_CalData);  // get subframe #slot
+        if (pos_CalData + 16 < packet_.size() / 8) {
+            uint8_t calfr = vaisala_descramble(pos_CalData);  // get subframe #slot
 
-        for (i = 0; i < 16; i++)                                                  // Load subrfame calibration page (16 bytes) into #slot
-            calibytes[calfr * 16 + i] = vaisala_descramble(pos_CalData + 1 + i);  // pos = pos_CalData + 1 + i ; vaisala_descramble(pos)
+            if (calfr < 51) {
+                for (i = 0; i < 16; i++)                                                  // Load subrfame calibration page (16 bytes) into #slot
+                    calibytes[calfr * 16 + i] = vaisala_descramble(pos_CalData + 1 + i);  // pos = pos_CalData + 1 + i ; vaisala_descramble(pos)
 
-        calfrchk[calfr] = 1;  // flag this #slot as populated
+                calfrchk[calfr] = 1;  // flag this #slot as populated
+            }
+        }
 
         memcpy(&Rf1, calibytes + 61, 4);  // 0x03*0x10+13
         memcpy(&Rf2, calibytes + 65, 4);  // 0x04*0x10+ 1
@@ -1030,13 +1040,17 @@ bool Packet::check_ok_M20() const {
     uint8_t b2 = reader_bi_m.read(8, 8);
     if ((b1 != 0x45 && b1 != 0x43) || b2 != 0x20)
         return false;
-    if (packet_.size() / 8 < b1)
+    if (decoder_.symbols_count() / 8 < b1)
         return false;
     return true;
 }
 
 bool Packet::crc_ok_MRZ() const {
+    if (packet_.size() < (MRZ_pos_CNT1 + MRZ_crclen_LATLON + 2) * 16 - 28)
+        return false;
     const size_t crclen = mrz_latlon() ? MRZ_crclen_LATLON : MRZ_crclen_ECEF;
+    if (packet_.size() < (MRZ_pos_CNT1 + crclen + 2) * 16 - 28)
+        return false;
     uint16_t crc = 0xFFFF;
     for (size_t i = 0; i < crclen; i++) {
         crc ^= mrz_byte(MRZ_pos_CNT1 + i);
@@ -1120,11 +1134,15 @@ bool Packet::crc16rs41(uint32_t field_start) const {
 }
 
 bool Packet::crc_ok_M10() const {
+    const size_t byte_count = decoder_.symbols_count() / 8;
+    if (byte_count < 0x65)
+        return false;
+
     uint16_t cs{0};
     uint32_t c0, c1, t, t6, t7, s, b;
 
-    for (size_t i = 0; i < packet_.size(); i++) {
-        b = packet_[i];
+    for (size_t i = 0; i < 0x63; i++) {
+        b = reader_bi_m.read(i * 8, 8);
         c1 = cs & 0xFF;
 
         // B
@@ -1145,7 +1163,9 @@ bool Packet::crc_ok_M10() const {
         cs = ((c1 << 8) | c0) & 0xFFFF;
     }
 
-    return ((cs & 0xFFFF) == ((packet_[0x63] << 8) | (packet_[0x63 + 1])));
+    const uint16_t expected = (static_cast<uint16_t>(reader_bi_m.read(0x63 * 8, 8)) << 8) |
+                              static_cast<uint16_t>(reader_bi_m.read(0x64 * 8, 8));
+    return cs == expected;
 }
 
 } /* namespace sonde */

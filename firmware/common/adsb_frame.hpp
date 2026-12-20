@@ -86,9 +86,14 @@ class ADSBFrame {
         raw_data[crc_pos] = (computed_CRC >> 16) & 0xFF;
         raw_data[crc_pos + 1] = (computed_CRC >> 8) & 0xFF;
         raw_data[crc_pos + 2] = computed_CRC & 0xFF;
+        index = crc_pos + 3;
     }
 
     uint32_t check_CRC() {
+        const uint8_t required_len = (raw_data[0] & 0x80) ? 14 : 7;
+        if (index < required_len)
+            return 0xFFFFFFFFU;
+
         uint32_t computed_CRC = compute_CRC();
 
         uint8_t crc_pos = (raw_data[0] & 0x80) ? 11 : 4;

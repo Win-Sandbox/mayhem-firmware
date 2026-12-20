@@ -27,15 +27,18 @@
 namespace ax25 {
 
 void AX25Frame::make_extended_field(char* const data, size_t length, bool is_last) {
+    if (length == 0)
+        return;
+
     size_t i = 0;
 
     for (i = 0; i < length - 1; i++)
-        add_data(data[i] << 1);
+        add_data(static_cast<uint8_t>(data[i]) << 1);
 
     if (is_last)
-        add_data((data[i] << 1) | 1);
+        add_data((static_cast<uint8_t>(data[i]) << 1) | 1);
     else
-        add_data((data[i] << 1));
+        add_data(static_cast<uint8_t>(data[i]) << 1);
 }
 
 void AX25Frame::NRZI_add_bit(const uint32_t bit) {
@@ -49,8 +52,11 @@ void AX25Frame::NRZI_add_bit(const uint32_t bit) {
 
     if (bit_counter == 8) {
         bit_counter = 0;
-        *bb_data_ptr = current_byte;
-        bb_data_ptr++;
+        const uint16_t* const bb_data_end = reinterpret_cast<const uint16_t*>(shared_memory.bb_data.data + sizeof(shared_memory.bb_data.data));
+        if (bb_data_ptr && bb_data_ptr < bb_data_end) {
+            *bb_data_ptr = current_byte;
+            bb_data_ptr++;
+        }
     }
 }
 
@@ -77,7 +83,8 @@ void AX25Frame::add_byte(uint8_t byte, bool is_flag, bool is_data) {
 }
 
 void AX25Frame::flush() {
-    if (bit_counter)
+    const uint16_t* const bb_data_end = reinterpret_cast<const uint16_t*>(shared_memory.bb_data.data + sizeof(shared_memory.bb_data.data));
+    if (bit_counter && bb_data_ptr && bb_data_ptr < bb_data_end)
         *bb_data_ptr = current_byte << (8 - bit_counter);  // euquiq: This was 7 but there are 8 bits
 };
 

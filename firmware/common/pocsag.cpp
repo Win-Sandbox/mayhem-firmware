@@ -163,11 +163,13 @@ void pocsag_encode(const MessageType type, BCHCode& BCH_code, const uint32_t fun
                             ascii_char = 0;  // Codeword padding
 
                         // Bottom's up
-                        ascii_char = (ascii_char & 0xF0) >> 4 | (ascii_char & 0x0F) << 4;  // *6543210 -> 3210*654
-                        ascii_char = (ascii_char & 0xCC) >> 2 | (ascii_char & 0x33) << 2;  // 3210*654 -> 103254*6
-                        ascii_char = (ascii_char & 0xAA) >> 2 | (ascii_char & 0x55);       // 103254*6 -> *0123456
+                        uint8_t rev_char = static_cast<uint8_t>(ascii_char);
+                        rev_char = (rev_char & 0xF0) >> 4 | (rev_char & 0x0F) << 4;  // *6543210 -> 3210*654
+                        rev_char = (rev_char & 0xCC) >> 2 | (rev_char & 0x33) << 2;  // 3210*654 -> 103254*6
+                        rev_char = (rev_char & 0xAA) >> 2 | (rev_char & 0x55);       // 103254*6 -> *0123456
+                        ascii_char = static_cast<char>(rev_char);
 
-                        codeword |= (ascii_char << bit_idx);
+                        codeword |= (static_cast<uint32_t>(rev_char) << bit_idx);
 
                         char_idx++;
 
@@ -181,7 +183,7 @@ void pocsag_encode(const MessageType type, BCHCode& BCH_code, const uint32_t fun
 
                     if (bit_idx != 11) {
                         bit_idx = 20 + bit_idx;
-                        codeword = ascii_char << bit_idx;
+                        codeword = static_cast<uint32_t>(static_cast<uint8_t>(ascii_char)) << bit_idx;
                     } else {
                         bit_idx = 20 + 11;
                         codeword = 0;
@@ -301,7 +303,7 @@ int EccContainer::error_correct(uint32_t& val) {
 
     ecc = 0;
     for (i = 31; i >= 11; --i) {
-        if (val & (1 << i)) {
+        if (val & (1U << i)) {
             ecc = ecc ^ ecs[31 - i];
             pari = pari ^ 0x01;
         }
@@ -310,7 +312,7 @@ int EccContainer::error_correct(uint32_t& val) {
     acc = 0;
     for (i = 10; i >= 1; --i) {
         acc = acc << 1;
-        if (val & (1 << i)) {
+        if (val & (1U << i)) {
             acc = acc ^ 0x01;
         }
     }
@@ -328,12 +330,12 @@ int EccContainer::error_correct(uint32_t& val) {
             b2 = b2 & 0x1f;
 
             if (b2 != 0x1f) {
-                val ^= 0x01 << (31 - b2);
+                val ^= 0x01U << (31 - b2);
                 ecc = ecc ^ ecs[b2];
             }
 
             if (b1 != 0x1f) {
-                val ^= 0x01 << (31 - b1);
+                val ^= 0x01U << (31 - b1);
                 ecc = ecc ^ ecs[b1];
             }
 
@@ -543,10 +545,10 @@ bool pocsag_decode_batch(const POCSAGPacket& batch, POCSAGState& state) {
 
     while (state.codeword_index < codeword_max) {
         auto codeword = batch[state.codeword_index];
-        bool is_address = (codeword & 0x80000000U) == 0;
 
         // Single ECC call: fix errors and get error count.
         auto error_count = state.ecc->error_correct(codeword);
+        bool is_address = (codeword & 0x80000000U) == 0;
 
         switch (state.mode) {
             case STATE_CLEAR:

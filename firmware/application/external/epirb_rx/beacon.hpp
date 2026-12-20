@@ -242,6 +242,8 @@ class Beacon {
      * Returns the requested bits in this beacon's frame
      */
     uint64_t getBits(int startBit, int endBit) {
+        if (startBit < 1 || endBit < startBit || endBit > BEACON_DATA_SIZE * 8)
+            return 0;
         uint64_t result = 0;
         startBit--;
         int numBits = endBit - startBit;
@@ -251,7 +253,7 @@ class Beacon {
         for (int i = 0; i < numBits; ++i) {
             result <<= 1;
             result |= ((b >> bitOffset) & 0x01);
-            if (--bitOffset < 0) {
+            if (--bitOffset < 0 && i + 1 < numBits) {
                 b = *(++pData);
                 bitOffset = 7;
             }

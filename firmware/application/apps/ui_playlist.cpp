@@ -446,11 +446,12 @@ PlaylistView::PlaylistView(
     };
 
     button_prev.on_select = [this]() {
-        if (is_active())
+        if (is_active() || playlist_db_.empty())
             return;
-        --current_index_;
-        if (at_end())
+        if (current_index_ == 0)
             current_index_ = playlist_db_.size() - 1;
+        else
+            --current_index_;
         update_ui();
     };
 
@@ -478,6 +479,7 @@ PlaylistView::PlaylistView(
 }
 
 PlaylistView::~PlaylistView() {
+    replay_thread_.reset();
     transmitter_model.disable();
     baseband::shutdown();
 }

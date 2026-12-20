@@ -150,6 +150,8 @@ void ScannerThread::run() {
     } else if (_manual_search && (def_step_hz_ > 0))  // manual search range mode
     {
         int64_t size = (frequency_range_.max - frequency_range_.min) / def_step_hz_;
+        if (size < 1)
+            size = 1;
         int64_t frequency_index = (_stepper > 0) ? size : 0;  // Forcing wraparound to starting frequency on 1st pass
 
         while (!chThdShouldTerminate()) {
@@ -464,11 +466,19 @@ ScannerView::ScannerView(
             return;  // Important ! Guru will occur if you don't return when modifying field from within on_change !
         }
         last_mode = v;
+        const bool was_scanning = scan_thread && scan_thread->is_scanning();
+        if (scan_thread) {
+            scan_thread->set_scanning(false);
+            chThdSleepMilliseconds(SCANNER_SLEEP_MS);
+        }
         receiver_model.disable();
         baseband::shutdown();
         change_mode((freqman_index_t)v);
-        if (scan_thread && !scan_thread->is_scanning())  // for some motive, audio output gets stopped.
-            audio::output::start();                      // So if scan was stopped we resume audio
+        if (was_scanning) {
+            scan_thread->set_scanning(true);
+        } else if (scan_thread) {    // for some motive, audio output gets stopped.
+            audio::output::start();  // So if scan was stopped we resume audio
+        }
         receiver_model.enable();
     };
 

@@ -141,6 +141,8 @@ SearchView::SearchView(
 }
 
 SearchView::~SearchView() {
+    if (stage == Stage::Locked)
+        unlock();
     sweep.stop();
     audio::output::stop();
     radio::set_fast_retune(false);

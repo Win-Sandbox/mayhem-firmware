@@ -185,62 +185,68 @@ bool EPIRBDetailView::on_encoder(EncoderEvent delta) {
 }
 #endif
 
+static void advance_buf(char*& p, char* end, int n) {
+    if (n > 0 && p < end) {
+        size_t avail = static_cast<size_t>(end - p);
+        size_t adv = static_cast<size_t>(n);
+        p += (adv < avail) ? adv : (avail - 1);
+    }
+}
+
 // Append "CYAN<label>:WHITE <value>\t" — the most repeated pattern in set_beacon.
 // Shared format string deduplicates ~5 unique formats; %s for label lets the
 // per-call-site cost drop to a single function call.
-static char* append_field(char* p, const char* label, const char* value) {
-    return p + sprintf(p, STR_COLOR_CYAN "%s:" STR_COLOR_WHITE " %s\t", label, value);
+static char* append_field(char* p, char* end, const char* label, const char* value) {
+    if (p < end) {
+        advance_buf(p, end, snprintf(p, static_cast<size_t>(end - p), STR_COLOR_CYAN "%s:" STR_COLOR_WHITE " %s\t", label, value));
+    }
+    return p;
 }
 
 void EPIRBDetailView::set_beacon(Beacon& beacon) {
     // We use a single TextArea widget to display beacon information for code size optimization
     char buffer[400];
     char* p = buffer;
+    char* const end = buffer + sizeof(buffer);
+    char tmp[48];
     bool isReal = (beacon.frameMode == Beacon::FrameMode::NORMAL);
-    p += sprintf(p, STR_COLOR_CYAN "Beacon:" STR_COLOR_WHITE " %s(%s%s" STR_COLOR_WHITE ") - ",
-                 beacon.getType(),
-                 isReal ? STR_COLOR_YELLOW : STR_COLOR_GREEN,
-                 isReal ? "Real" : "Test");
-    p += beacon.formatTime(p);
-    *p++ = '\t';
-    p = append_field(p, "Protocol", beacon.getProtocolName());
-    p += sprintf(p, "%s\t", ResourceManager::get_beacon_resource((uint8_t)beacon.protocol));
+    advance_buf(p, end, snprintf(p, static_cast<size_t>(end - p), STR_COLOR_CYAN "Beacon:" STR_COLOR_WHITE " %s(%s%s" STR_COLOR_WHITE ") - ", beacon.getType(), isReal ? STR_COLOR_YELLOW : STR_COLOR_GREEN, isReal ? "Real" : "Test"));
+    beacon.formatTime(tmp);
+    advance_buf(p, end, snprintf(p, static_cast<size_t>(end - p), "%s\t", tmp));
+    p = append_field(p, end, "Protocol", beacon.getProtocolName());
+    advance_buf(p, end, snprintf(p, static_cast<size_t>(end - p), "%s\t", ResourceManager::get_beacon_resource((uint8_t)beacon.protocol)));
     if (beacon.hasAdditionalData) {
-        p += sprintf(p, "%s\t", beacon.additionalData);
+        advance_buf(p, end, snprintf(p, static_cast<size_t>(end - p), "%s\t", beacon.additionalData));
     }
     if (beacon.hasEmergency) {
-        p += sprintf(p, STR_COLOR_CYAN "Emergency:" STR_COLOR_RED " %s\t", beacon.emergencyType);
+        advance_buf(p, end, snprintf(p, static_cast<size_t>(end - p), STR_COLOR_CYAN "Emergency:" STR_COLOR_RED " %s\t", beacon.emergencyType));
     }
-    p += sprintf(p, STR_COLOR_CYAN "Country:" STR_COLOR_WHITE " %s(%d) - %s\t" STR_COLOR_CYAN "Location:" STR_COLOR_WHITE " ",
-                 beacon.country.alphaCode, beacon.country.code, beacon.country.shortName);
-    p += beacon.location.toString(p, Location::LocationFormat::MAIDENHEAD_LOCATOR, 8);
-    *p++ = '\t';
+    advance_buf(p, end, snprintf(p, static_cast<size_t>(end - p), STR_COLOR_CYAN "Country:" STR_COLOR_WHITE " %s(%d) - %s\t" STR_COLOR_CYAN "Location:" STR_COLOR_WHITE " ", beacon.country.alphaCode, beacon.country.code, beacon.country.shortName));
+    beacon.location.toString(tmp, Location::LocationFormat::MAIDENHEAD_LOCATOR, 8);
+    advance_buf(p, end, snprintf(p, static_cast<size_t>(end - p), "%s\t", tmp));
     if (!beacon.location.isUnknown()) {
-        p += beacon.location.toString(p, Location::LocationFormat::SEXAGESIMAL);
-        *p++ = '\t';
-        p += beacon.location.toString(p, Location::LocationFormat::DECIMAL);
-        *p++ = '\t';
+        beacon.location.toString(tmp, Location::LocationFormat::SEXAGESIMAL);
+        advance_buf(p, end, snprintf(p, static_cast<size_t>(end - p), "%s\t", tmp));
+        beacon.location.toString(tmp, Location::LocationFormat::DECIMAL);
+        advance_buf(p, end, snprintf(p, static_cast<size_t>(end - p), "%s\t", tmp));
     }
     // BCH status: color depends on validity/correction, so the color stays a %s substitution.
-    p += sprintf(p, STR_COLOR_CYAN "Control: %s%s",
-                 beacon.isBch1Valid() ? (beacon.bch1Corrected ? STR_COLOR_YELLOW : STR_COLOR_GREEN) : STR_COLOR_RED,
-                 beacon.isBch1Valid() ? "BCH1-OK" : "BCH1-KO");
+    advance_buf(p, end, snprintf(p, static_cast<size_t>(end - p), STR_COLOR_CYAN "Control: %s%s", beacon.isBch1Valid() ? (beacon.bch1Corrected ? STR_COLOR_YELLOW : STR_COLOR_GREEN) : STR_COLOR_RED, beacon.isBch1Valid() ? "BCH1-OK" : "BCH1-KO"));
     if (beacon.hasBch2) {
-        p += sprintf(p, " %s%s",
-                     beacon.isBch2Valid() ? (beacon.bch2Corrected ? STR_COLOR_YELLOW : STR_COLOR_GREEN) : STR_COLOR_RED,
-                     beacon.isBch2Valid() ? "BCH2-OK" : "BCH2-KO");
+        advance_buf(p, end, snprintf(p, static_cast<size_t>(end - p), " %s%s", beacon.isBch2Valid() ? (beacon.bch2Corrected ? STR_COLOR_YELLOW : STR_COLOR_GREEN) : STR_COLOR_RED, beacon.isBch2Valid() ? "BCH2-OK" : "BCH2-KO"));
     }
-    *p++ = '\t';
-    p = append_field(p, "Hex ID", beacon.hexId);
+    advance_buf(p, end, snprintf(p, static_cast<size_t>(end - p), "\t"));
+    p = append_field(p, end, "Hex ID", beacon.hexId);
     if (beacon.hasSerialNumber) {
-        p = append_field(p, "S/N", beacon.serialNumber);
+        p = append_field(p, end, "S/N", beacon.serialNumber);
     }
     if (beacon.hasMainLocatingDevice()) {
-        p = append_field(p, "Main loc. dev.", beacon.getMainLocatingDeviceName());
+        p = append_field(p, end, "Main loc. dev.", beacon.getMainLocatingDeviceName());
         if (beacon.hasAuxLocatingDevice()) {
-            append_field(p, "Aux loc. dev.", beacon.getAuxLocatingDeviceName());
+            p = append_field(p, end, "Aux loc. dev.", beacon.getAuxLocatingDeviceName());
         }
     }
+    buffer[sizeof(buffer) - 1] = '\0';
     text_beacon.set_content(buffer);
 }
 
@@ -473,6 +479,7 @@ EPIRBAppView::EPIRBAppView(ui::NavigationView& nav)
 #endif
 
     // Force sample rate to match baseband processor
+    receiver_model.set_modulation(ReceiverModel::Mode::Capture);
     receiver_model.set_sampling_rate(3072000);
 
     receiver_model.enable();

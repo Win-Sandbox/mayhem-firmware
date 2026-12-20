@@ -46,8 +46,11 @@ FlexSettingsView::FlexSettingsView(
     };
 }
 
+static bool flex_log_opened = false;
+
 FlexAppView::FlexAppView(NavigationView& nav)
     : nav_{nav} {
+    flex_log_opened = false;
     // Load baseband image for FLEX decoding
     baseband::run_image(portapack::spi_flash::image_tag_flex);
 
@@ -89,13 +92,13 @@ FlexAppView::FlexAppView(NavigationView& nav)
         nav_.set_on_pop([this]() { refresh_ui(); });
     };
 
-    log_file_.append(logs_dir / u"FLEX.TXT");
     refresh_ui();
 
     console.writeln("Ready");
 }
 
 FlexAppView::~FlexAppView() {
+    flex_log_opened = false;
     receiver_model.disable();
     baseband::shutdown();
 }
@@ -111,8 +114,13 @@ void FlexAppView::refresh_ui() {
 
     // Fits the 8 columns next to the time: "RAW KEEP" at most.
     std::string s;
-    if (flex_settings_.enable_log)
+    if (flex_settings_.enable_log) {
+        if (!flex_log_opened) {
+            if (!log_file_.append(logs_dir / u"FLEX.TXT"))
+                flex_log_opened = true;
+        }
         s = flex_settings_.log_raw ? "RAW" : "LOG";
+    }
     if (flex_settings_.filter_mode != FLEX_FILTER_NONE) {
         if (!s.empty()) s += ' ';
         s += flex_settings_.filter_mode == FLEX_FILTER_KEEP ? "KEEP" : "DROP";

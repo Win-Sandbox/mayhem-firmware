@@ -70,6 +70,8 @@ EncodersConfigView::EncodersConfigView(
     // Selecting input clock changes symbol and word duration
     field_clk.on_change = [this](int32_t value) {
         // value is in kHz, new_value is in us
+        if (value <= 0)
+            return;
         int32_t new_value = (encoder_def->clk_per_symbol * 1000000) / (value * 1000);
         if (new_value != field_frameduration.value())
             field_frameduration.set_value(new_value * encoder_def->word_length, false);
@@ -82,8 +84,10 @@ EncodersConfigView::EncodersConfigView(
     // Selecting word duration changes input clock and symbol duration
     field_frameduration.on_change = [this](int32_t value) {
         // value is in us, new_value is in kHz
+        if (encoder_def->word_length == 0 || encoder_def->clk_per_symbol == 0)
+            return;
         int32_t new_value = (value * 1000) / (encoder_def->word_length * encoder_def->clk_per_symbol);
-        if (new_value != field_clk.value())
+        if (new_value > 0 && new_value != field_clk.value())
             field_clk.set_value(1000000 / new_value, false);
     };
 
@@ -211,7 +215,10 @@ uint8_t EncodersConfigView::repeat_min() {
 }
 
 uint32_t EncodersConfigView::samples_per_bit() {
-    return OOK_SAMPLERATE / ((field_clk.value() * 1000) / encoder_def->clk_per_fragment);
+    if (encoder_def->clk_per_fragment == 0)
+        return 1;
+    const uint32_t rate = (field_clk.value() * 1000) / encoder_def->clk_per_fragment;
+    return (rate > 0) ? (OOK_SAMPLERATE / rate) : 1;
 }
 
 uint32_t EncodersConfigView::pause_symbols() {
@@ -297,8 +304,8 @@ void EncodersView::start_tx(const bool scan) {
         samples_per_bit = view_config.samples_per_bit();
         view_config.generate_frame();
         bitstream_length = make_bitstream(view_config.frame_fragments);
-        progressbar.set_max(repeat_min);
         repeat_min = view_config.repeat_min();
+        progressbar.set_max(repeat_min);
     }
 
     repeat_index = 1;
@@ -345,6 +352,8 @@ EncodersView::EncodersView(
         tx_view.set_transmitting(false);
         baseband::kill_ook();
         transmitter_model.disable();
+        tx_mode = IDLE;
+        update_progress();
     };
 }
 

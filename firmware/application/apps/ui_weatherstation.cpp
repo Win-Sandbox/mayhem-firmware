@@ -367,6 +367,7 @@ const char* WeatherView::getWeatherSensorTypeName(FPROTO_WEATHER_SENSOR type) {
 }
 
 std::string WeatherView::pad_string_with_spaces(int snakes) {
+    if (snakes <= 0) return {};
     std::string paddedStr(snakes, ' ');
     return paddedStr;
 }

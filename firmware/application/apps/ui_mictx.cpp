@@ -163,7 +163,8 @@ void MicTXView::do_timing() {
                 if ((attack_timer >> 8) >= attack_ms) {
                     decay_timer = 0;
                     attack_timer = 0;
-                    set_tx(true);
+                    if (!transmitter_model.is_enabled())
+                        set_tx(true);
                 } else {
                     attack_timer += lcd_frame_duration;
                 }
@@ -213,9 +214,11 @@ void MicTXView::rxaudio(bool enable) {
             case MIC_MOD_USB:
             case MIC_MOD_LSB:
                 baseband::run_image(portapack::spi_flash::image_tag_am_audio);
-                receiver_model.set_modulation(ReceiverModel::Mode::AMAudio);                 // that AM demodulation engine is common to all Amplitude mod : AM/USB/LSB/DSB (2,3,4,5)
-                if (options_mode.selected_index() < 5)                                       // We will be called here with 2,3,4,5. We treat here demod. filter 2,3,4; (excluding DSB-C case (5) it is treated more down).
-                    receiver_model.set_am_configuration(options_mode.selected_index() - 1);  // selecting proper filter(2,3,4). 2-1=1=>6k-AM(1), 3-1=2=>+3k-USB(2), 4-1=3=>-3K-LSB(3),
+                receiver_model.set_modulation(ReceiverModel::Mode::AMAudio);
+                if (mic_mod_index == MIC_MOD_AM || mic_mod_index == MIC_MOD_DSB)
+                    update_receiver_rxbw();
+                else
+                    receiver_model.set_am_configuration(options_mode.selected_index() - 1);
                 break;
         }
 
@@ -298,6 +301,10 @@ void MicTXView::set_rxbw_defaults(bool use_app_settings) {  // Initially in that
     } else if (mic_mod_index == MIC_MOD_WFM) {
         field_bw.set_value(75);  // WFM TX bw 75K, RX bw 200k (index 0) default
         field_rxbw.set_by_value(0);
+    } else if (mic_mod_index == MIC_MOD_AM || mic_mod_index == MIC_MOD_DSB) {
+        rxbw_index = 0;
+        field_rxbw.set_by_value(0);
+        update_receiver_rxbw();
     }
     // field_bw is hidden in other modulation cases
 }
@@ -661,10 +668,10 @@ MicTXView::~MicTXView() {
     set_switches_repeat_config(initial_switch_config_);
 
     audio::input::stop();
-    if (rx_enabled) {  // Also turn off both (audio rx if enabled, and disable  mic_loop to HP)
+    if (rx_enabled) {  // Also turn off audio rx if enabled
         rxaudio(false);
-        audio::input::loopback_mic_to_hp_disable();  // Leave Mic audio off in the main menu (as original audio path, otherwise we had No audio in next "Audio App")
     }
+    audio::input::loopback_mic_to_hp_disable();            // Leave Mic audio off in the main menu (as original audio path, otherwise we had No audio in next "Audio App")
     transmitter_model.set_target_frequency(tx_frequency);  // Set tx_frequency here to be saved in app_settings (might not match rx_frequency)
     transmitter_model.disable();
     baseband::shutdown();

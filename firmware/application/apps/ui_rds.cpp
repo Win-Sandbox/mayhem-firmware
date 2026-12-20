@@ -25,6 +25,7 @@
 #include "portapack.hpp"
 #include "baseband_api.hpp"
 #include "portapack_shared_memory.hpp"
+#include "rtc_time.hpp"
 
 #include <cstring>
 
@@ -137,6 +138,7 @@ void RDSThread::run() {
     uint32_t frame_index = 0;
 
     while (!chThdShouldTerminate()) {
+        size_t checked = 0;
         do {
             frame_ptr = frames_[frame_index];
 
@@ -145,7 +147,14 @@ void RDSThread::run() {
             } else {
                 frame_index++;
             }
-        } while (!(block_count = frame_ptr->size() * 4));
+            block_count = frame_ptr->size() * 4;
+            checked++;
+        } while (!block_count && checked < 3);
+
+        if (!block_count) {
+            chThdSleepMilliseconds(100);
+            continue;
+        }
 
         for (c = 0; c < block_count; c++)
             tx_data_u32[c] = frame_ptr->at(c >> 2).block[c & 3];
@@ -161,6 +170,7 @@ void RDSView::focus() {
 }
 
 RDSView::~RDSView() {
+    tx_thread.reset();
     transmitter_model.disable();
     baseband::shutdown();
 }
@@ -183,11 +193,13 @@ void RDSView::start_tx() {
     else
         frame_radiotext.clear();
 
-    // DEBUG
-    if (view_datetime.is_enabled())
-        gen_ClockTime(frame_datetime, &rds_flags, 2016, 12, 1, 9, 23, 2);
-    else
+    if (view_datetime.is_enabled()) {
+        rtc::RTC datetime;
+        rtc_time::now(datetime);
+        gen_ClockTime(frame_datetime, &rds_flags, datetime.year(), datetime.month(), datetime.day(), datetime.hour(), datetime.minute(), 0);
+    } else {
         frame_datetime.clear();
+    }
 
     transmitter_model.enable();
 
@@ -235,7 +247,7 @@ RDSView::RDSView(
     };
 
     tx_view.on_stop = [this]() {
-        // Kill tx_thread here ?
+        tx_thread.reset();
         tx_view.set_transmitting(false);
         transmitter_model.disable();
         txing = false;

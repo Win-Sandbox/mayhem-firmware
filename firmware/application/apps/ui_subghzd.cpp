@@ -304,6 +304,7 @@ const char* SubGhzDView::getSensorTypeName(FPROTO_SUBGHZD_SENSOR type) {
 }
 
 std::string SubGhzDView::pad_string_with_spaces(int snakes) {
+    if (snakes <= 0) return {};
     std::string paddedStr(snakes, ' ');
     return paddedStr;
 }

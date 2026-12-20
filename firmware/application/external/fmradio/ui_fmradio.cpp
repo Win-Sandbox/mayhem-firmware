@@ -93,7 +93,9 @@ void FmRadioView::change_mode(int32_t mod) {
             field_bw.set_by_value(0);  // DSB default
             receiver_model.set_modulation(receiver_mode);
             if (is_ssb) {
-                receiver_model.set_am_configuration(field_modulation.selected_index() == 3 ? 1 : 2);  // 1=USB, 2=LSB
+                const OptionsField::value_t ssb_bw = (field_modulation.selected_index() == 3) ? 2 : 3;  // 2=USB+3k, 3=LSB-3k
+                field_bw.set_by_value(ssb_bw);
+                receiver_model.set_am_configuration(ssb_bw);
             } else {
                 receiver_model.set_am_configuration(0);  // DSB
             }
@@ -226,8 +228,11 @@ FmRadioView::FmRadioView(NavigationView& nav)
 
     field_modulation.on_change = [this](size_t index, int32_t mod) {
         change_mode(mod);
-        if (index == 3 || index == 4) {                               // USB or LSB
-            receiver_model.set_am_configuration(index == 3 ? 1 : 2);  // 1=USB, 2=LSB
+        if (index == 3 || index == 4) {                                 // USB or LSB
+            const OptionsField::value_t ssb_bw = (index == 3) ? 2 : 3;  // 2=USB+3k, 3=LSB-3k
+            field_bw.set_by_value(ssb_bw);
+            receiver_model.set_am_configuration(ssb_bw);
+            radio_bw = field_bw.selected_index();
         }
     };
 

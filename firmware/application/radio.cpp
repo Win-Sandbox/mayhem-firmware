@@ -81,15 +81,6 @@ static constexpr SPIConfig ssp_config_max283x = {
         CR0_CLOCKRATE(ssp_scr(ssp1_pclk_f, ssp1_cpsr, max283x_spi_f) + 3) | CR0_FRFSPI | CR0_DSS9BIT,
     .cpsr = ssp1_cpsr,
 };
-
-static max283x::MAX283x* transceiver = nullptr;
-
-void set_rx_buff_vcm(const size_t v) {
-    if (transceiver) {
-        transceiver->set_rx_buff_vcm(v);
-    }
-}
-
 #else
 /* MAX2837/MAX2839 use 16-bit SPI transfers */
 static constexpr SPIConfig ssp_config_max283x = {
@@ -123,9 +114,15 @@ static spi::arbiter::Target ssp1_target_max5864{
 
 static rf::path::Path rf_path;
 rffc507x::RFFC507x first_if;
-max283x::MAX283x* second_if;
+max283x::MAX283x* second_if{nullptr};
 #ifdef PRALINE
 max2831::MAX2831 second_if_max2831{ssp1_target_max283x};
+
+void set_rx_buff_vcm(const size_t v) {
+    if (second_if) {
+        second_if->set_rx_buff_vcm(v);
+    }
+}
 #else
 max2837::MAX2837 second_if_max2837{ssp1_target_max283x};
 max2839::MAX2839 second_if_max2839{ssp1_target_max283x};

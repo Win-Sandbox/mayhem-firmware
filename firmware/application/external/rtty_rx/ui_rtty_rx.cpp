@@ -57,6 +57,7 @@ RttyRxView::RttyRxView(NavigationView& nav)
     audio::output::start();
 
     receiver_model.set_hidden_offset(0);
+    receiver_model.set_modulation(ReceiverModel::Mode::Capture);
     receiver_model.set_sampling_rate(3072000);       // set the needed baseband SR.
     receiver_model.set_baseband_bandwidth(1750000);  // set  the front-end RF BW filter.
     receiver_model.enable();

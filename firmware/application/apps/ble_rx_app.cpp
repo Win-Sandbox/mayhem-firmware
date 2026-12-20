@@ -55,6 +55,7 @@ void BLELogger::log_raw_data(const std::string& data) {
 }
 
 std::string pad_string_with_spaces(int snakes) {
+    if (snakes <= 0) return {};
     std::string paddedStr(snakes, ' ');
     return paddedStr;
 }
@@ -340,30 +341,36 @@ void BleRecentEntryDetailView::paint(Painter& painter) {
         case SCAN_RSP:
         case ADV_SCAN_IND: {
             ADV_PDU_PAYLOAD_TYPE_0_2_4_6* advertiseData = (ADV_PDU_PAYLOAD_TYPE_0_2_4_6*)entry_.packetData.data;
+            const int dataLen = std::min<int>(entry_.packetData.dataLen, sizeof(advertiseData->Data));
 
-            for (currentByte = 0; (currentByte < entry_.packetData.dataLen) && (currentPacket < total_data_lines);) {
-                length[currentPacket] = advertiseData->Data[currentByte++];
+            for (currentByte = 0; (currentByte < dataLen) && (currentPacket < total_data_lines);) {
+                uint8_t adLen = advertiseData->Data[currentByte++];
+                if (adLen == 0 || currentByte >= dataLen) {
+                    break;
+                }
                 type[currentPacket] = advertiseData->Data[currentByte++];
 
                 // Subtract 1 because type is part of the length.
-                for (i = 0; i < length[currentPacket] - 1; i++) {
+                int payloadLen = std::min<int>(adLen - 1, std::min<int>(dataLen - currentByte, 40));
+                for (i = 0; i < payloadLen; i++) {
                     data[currentPacket][i] = advertiseData->Data[currentByte++];
                 }
+                length[currentPacket] = static_cast<uint8_t>(payloadLen + 1);
 
                 currentPacket++;
             }
 
             for (i = 0; i < currentPacket; i++) {
-                uint8_t number_data_lines = ceil((float)(length[i] - 1) / 10.0);
+                int payloadLen = (length[i] > 0) ? (length[i] - 1) : 0;
+                uint8_t number_data_lines = std::min<uint8_t>(total_data_lines, static_cast<uint8_t>((payloadLen + 9) / 10));
                 uint8_t current_line = 0;
                 std::array<std::string, total_data_lines> data_strings{};
 
-                for (j = 0; (j < (number_data_lines * 10)) && (j < length[i] - 1); j++) {
-                    if ((j / 10) != current_line) {
-                        current_line++;
+                for (j = 0; (j < (number_data_lines * 10)) && (j < payloadLen); j++) {
+                    current_line = static_cast<uint8_t>(j / 10);
+                    if (current_line < total_data_lines) {
+                        data_strings[current_line] += to_string_hex(data[i][j], 2);
                     }
-
-                    data_strings[current_line] += to_string_hex(data[i][j], 2);
                 }
 
                 // Read the type back to the total length.
@@ -393,21 +400,21 @@ void BleRecentEntryDetailView::paint(Painter& painter) {
             // TODO: Display Connect Request Information. For right now just printing full hex data.
             // This struct will eventually be used to break apart containing data of Connect Request.
             // ADV_PDU_PAYLOAD_TYPE_5 * connect_req = (ADV_PDU_PAYLOAD_TYPE_5 *)entry_.packetData.data;
+            const int dataLen = std::min<int>(entry_.packetData.dataLen, sizeof(data[0]));
 
-            for (currentByte = 0; (currentByte < entry_.packetData.dataLen); currentByte++) {
+            for (currentByte = 0; currentByte < dataLen; currentByte++) {
                 data[0][currentByte] = entry_.packetData.data[currentByte];
             }
 
-            uint8_t number_data_lines = ceil((float)entry_.packetData.dataLen / 10.0);
+            uint8_t number_data_lines = std::min<uint8_t>(total_data_lines, static_cast<uint8_t>((dataLen + 9) / 10));
             uint8_t current_line = 0;
             std::array<std::string, total_data_lines> data_strings{};
 
-            for (j = 0; (j < (number_data_lines * 10)) && (j < entry_.packetData.dataLen); j++) {
-                if ((j / 10) != current_line) {
-                    current_line++;
+            for (j = 0; (j < (number_data_lines * 10)) && (j < dataLen); j++) {
+                current_line = static_cast<uint8_t>(j / 10);
+                if (current_line < total_data_lines) {
+                    data_strings[current_line] += to_string_hex(data[0][j], 2);
                 }
-
-                data_strings[current_line] += to_string_hex(data[0][j], 2);
             }
 
             field_rect = draw_field(painter, field_rect, s, to_string_hex(entry_.packetData.dataLen), to_string_hex(type) + pad_string_with_spaces(3) + data_strings[0]);
@@ -676,7 +683,8 @@ std::string BLERxView::build_line_str(BleRecentEntry entry) {
     std::string channelStr = to_string_dec_int(entry.channelNumber) + ",";
 
     std::string lineStr = timestameStr + macAddressStr + nameStr + pduStr + dataStr + hitsStr + dbStr + channelStr;
-    lineStr += pad_string_with_spaces(maxLineLength - lineStr.length());
+    if (lineStr.length() < maxLineLength)
+        lineStr += pad_string_with_spaces(static_cast<int>(maxLineLength) - static_cast<int>(lineStr.length()));
 
     return lineStr;
 }
@@ -720,10 +728,7 @@ bool BLERxView::saveFile(const std::filesystem::path& path) {
         }
     } else {
         // Check file for macAddressStr before adding.
-        char currentLine[maxLineLength];
-        uint64_t startPos = headerStr.length();
-        uint64_t bytesRead = 0;
-        uint64_t bytePos = 0;
+        char currentLine[maxLineLength + 2];
 
         File::Size currentSize = src->size();
 
@@ -737,21 +742,27 @@ bool BLERxView::saveFile(const std::filesystem::path& path) {
 
         dst->write_line(headerStr.c_str());
 
-        src->seek(startPos);
+        src->seek(0);
 
-        // Look for ones found and rewrite.
-        do {
-            memset(currentLine, 0, maxLineLength);
+        // Look for ones found and rewrite, preserving non-matching lines.
+        while (src->tell() < currentSize) {
+            memset(currentLine, 0, sizeof(currentLine));
 
-            bytesRead = readUntil(*src, currentLine, currentSize, '\n');
-
-            if (!bytesRead) {
-                break;
+            uint64_t bytesRead = readUntil(*src, currentLine, sizeof(currentLine), '\n');
+            size_t len = strlen(currentLine);
+            if (len > 0 && currentLine[len - 1] == '\r') {
+                currentLine[len - 1] = '\0';
             }
 
-            bytePos += bytesRead;
+            if (!bytesRead && strlen(currentLine) == 0) {
+                continue;
+            }
 
-            std::string lineStr = "";
+            std::string originalLine(currentLine);
+            if (originalLine.empty() || originalLine == headerStr) {
+                continue;
+            }
+
             std::string macAddressStr = "";
             BleRecentEntry foundEntry;
 
@@ -784,9 +795,10 @@ bool BLERxView::saveFile(const std::filesystem::path& path) {
 
             if (foundEntry.entryFound) {
                 dst->write_line(build_line_str(foundEntry).c_str());
+            } else {
+                dst->write_line(originalLine.c_str());
             }
-
-        } while (bytePos <= currentSize);
+        }
 
         // Write the ones not found.
         auto it = tempList.begin();
@@ -922,32 +934,28 @@ void BLERxView::on_file_changed(const std::filesystem::path& new_file_path) {
             return;
         }
 
-        uint64_t bytesRead = 0;
-        uint64_t bytePos = 0;
         char currentLine[maxLineLength];
 
-        do {
+        while (data_file.tell() < data_file.size()) {
             memset(currentLine, 0, maxLineLength);
 
-            bytesRead = readUntil(data_file, currentLine, maxLineLength, '\n');
+            uint64_t bytesRead = readUntil(data_file, currentLine, maxLineLength, '\n');
 
             // Remove return if found.
-            if (currentLine[strlen(currentLine)] == '\r') {
-                currentLine[strlen(currentLine)] = '\0';
+            size_t len = strlen(currentLine);
+            if (len > 0 && currentLine[len - 1] == '\r') {
+                currentLine[len - 1] = '\0';
             }
 
             if (!bytesRead) {
-                break;
+                continue;
             }
 
             if (searchList.size() < max_recent_entries) {
                 searchList.push_back(currentLine);
                 total_count++;
             }
-
-            bytePos += bytesRead;
-
-        } while (bytePos <= data_file.size());
+        }
     }
 }
 
@@ -1080,7 +1088,7 @@ bool BLERxView::updateEntry(const BlePacketData* packet, BleRecentEntry& entry, 
             success = parse_beacon_data(packet->data, packet->dataLen, entry.nameString, entry.informationString);
         }
     } else if (pdu_type == ADV_DIRECT_IND || pdu_type == SCAN_REQ) {
-        if (!uniqueParsing) {
+        if (!uniqueParsing && packet->dataLen >= 6) {
             ADV_PDU_PAYLOAD_TYPE_1_3* directed_mac_data = (ADV_PDU_PAYLOAD_TYPE_1_3*)packet->data;
             reverse_byte_array(directed_mac_data->A1, 6);
             success = true;
@@ -1088,9 +1096,8 @@ bool BLERxView::updateEntry(const BlePacketData* packet, BleRecentEntry& entry, 
     }
 
     if (success) {
-        int i;
-
-        for (i = 0; i < packet->dataLen; i++) {
+        const uint8_t dataCopyLen = std::min<uint8_t>(packet->dataLen, sizeof(entry.packetData.data));
+        for (int i = 0; i < dataCopyLen; i++) {
             data_string += to_string_hex(packet->data[i], 2);
         }
 
@@ -1099,7 +1106,7 @@ bool BLERxView::updateEntry(const BlePacketData* packet, BleRecentEntry& entry, 
         entry.dataString = data_string;
         entry.packetData.type = packet->type;
         entry.packetData.size = packet->size;
-        entry.packetData.dataLen = packet->dataLen;
+        entry.packetData.dataLen = dataCopyLen;
 
         // Mac Address of sender.
         entry.packetData.macAddress[0] = packet->macAddress[0];
@@ -1118,7 +1125,7 @@ bool BLERxView::updateEntry(const BlePacketData* packet, BleRecentEntry& entry, 
         }
 
         // Parse Data Section into buffer to be interpretted later.
-        for (int i = 0; i < packet->dataLen; i++) {
+        for (int i = 0; i < dataCopyLen; i++) {
             entry.packetData.data[i] = packet->data[i];
         }
 
@@ -1133,7 +1140,14 @@ bool BLERxView::parse_tracking_beacon_data(const uint8_t* data, uint8_t length, 
 
     for (currentByte = 0; currentByte < length;) {
         currentLength = data[currentByte++];
+        if (currentLength == 0 || currentByte >= length) {
+            break;
+        }
         currentType = data[currentByte++];
+        uint8_t payloadLen = currentLength - 1;
+        if (payloadLen > length - currentByte) {
+            break;
+        }
 
         // Manufacturer Specific Data (0xFF)
         if (currentType == 0xFF && currentLength >= 4) {
@@ -1147,7 +1161,7 @@ bool BLERxView::parse_tracking_beacon_data(const uint8_t* data, uint8_t length, 
                     nameString.assign("Apple AirTag");
                     informationString.assign("Find My");
                     return true;
-                } else if (appleType == 0x02 && appleLen == 0x15) {
+                } else if (appleType == 0x02 && appleLen == 0x15 && payloadLen >= 24) {
                     uint16_t major = (data[currentByte + 20] << 8) | data[currentByte + 21];
                     uint16_t minor = (data[currentByte + 22] << 8) | data[currentByte + 23];
 
@@ -1159,7 +1173,7 @@ bool BLERxView::parse_tracking_beacon_data(const uint8_t* data, uint8_t length, 
         }
         // Services
         else if ((currentType == 0x02 || currentType == 0x03) && currentLength >= 3) {
-            for (int u = 0; u < currentLength - 1; u += 2) {
+            for (int u = 0; u + 1 < payloadLen; u += 2) {
                 uint16_t uuid16 = data[currentByte + u] | (data[currentByte + u + 1] << 8);
                 if (uuid16 == 0x1802) {  // Immediate Alert Service = Find Me Profile
                     nameString.assign("FindMe");
@@ -1234,7 +1248,7 @@ bool BLERxView::parse_tracking_beacon_data(const uint8_t* data, uint8_t length, 
             }
         }
 
-        currentByte += (currentLength - 1);
+        currentByte += payloadLen;
     }
 
     return false;
@@ -1246,6 +1260,9 @@ bool BLERxView::parse_beacon_data(const uint8_t* data, uint8_t length, std::stri
 
     for (currentByte = 0; currentByte < length;) {
         currentLength = data[currentByte++];
+        if (currentLength == 0 || currentByte >= length) {
+            break;
+        }
         currentType = data[currentByte++];
 
         // Subtract 1 because type is part of the length.

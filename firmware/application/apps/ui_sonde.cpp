@@ -77,6 +77,11 @@ SondeView::SondeView(NavigationView& nav)
     check_log.set_value(logging);
     check_log.on_select = [this](Checkbox&, bool v) {
         logging = v;
+        if (logging && !logger) {
+            logger = std::make_unique<SondeLogger>();
+            if (logger)
+                logger->append(logs_dir / u"SONDE_" + to_string_timestamp(rtc_time::now()) + u".TXT");
+        }
     };
 
     check_crc.set_value(use_crc);
@@ -105,10 +110,6 @@ SondeView::SondeView(NavigationView& nav)
             geomap_view_ = nullptr;
         });
     };
-
-    logger = std::make_unique<SondeLogger>();
-    if (logger)
-        logger->append(logs_dir / u"SONDE_" + to_string_timestamp(rtc_time::now()) + u".TXT");
 
     if (pmem::beep_on_packets()) {
         audio::set_rate(audio::Rate::Hz_24000);
@@ -179,23 +180,6 @@ void SondeView::on_packet(const sonde::Packet& packet) {
 
         gps_info = packet.get_GPS_data();
 
-        if (!gps_info.is_valid()) {
-            // iMS-100 odd frames and most DFM frames complete no position: leave the speed alone
-        } else if (last_timestamp_update_ != 0 && last_altitude_ != 0) {
-            // calculate speeds
-            float vspeed = 0;
-            time_t currpackettime = rtc_time::rtcToUnixUTC(packet.received_at());
-            int32_t time_diff = (currpackettime - last_timestamp_update_);
-            if (time_diff >= 10) {  // update only every 10 seconds
-                vspeed = (static_cast<int>(gps_info.alt) - static_cast<int>(last_altitude_)) / (float)time_diff;
-                last_timestamp_update_ = currpackettime;
-                last_altitude_ = gps_info.alt;
-                text_vspeed.set(to_string_decimal(vspeed, 1) + " m/s");
-            }
-        } else {  // save first valid packet time + altitude
-            last_timestamp_update_ = rtc_time::rtcToUnixUTC(packet.received_at());
-            last_altitude_ = geopos.altitude();
-        }
         if (gps_info.is_valid()) {  // only update when valid, to prevent flashing
             geopos.set_altitude(gps_info.alt);
             geopos.set_lat(gps_info.lat);
@@ -203,9 +187,31 @@ void SondeView::on_packet(const sonde::Packet& packet) {
             if (geomap_view_) {
                 geomap_view_->update_position(gps_info.lat, gps_info.lon, 400, gps_info.alt, 0);
             }
+
+            if (last_timestamp_update_ != 0) {
+                // calculate speeds
+                float vspeed = 0;
+                time_t currpackettime = rtc_time::rtcToUnixUTC(packet.received_at());
+                int32_t time_diff = (currpackettime - last_timestamp_update_);
+                if (time_diff >= 10) {  // update only every 10 seconds
+                    vspeed = (static_cast<int>(gps_info.alt) - static_cast<int>(last_altitude_)) / (float)time_diff;
+                    last_timestamp_update_ = currpackettime;
+                    last_altitude_ = gps_info.alt;
+                    text_vspeed.set(to_string_decimal(vspeed, 1) + " m/s");
+                }
+            } else {  // save first valid packet time + altitude
+                last_timestamp_update_ = rtc_time::rtcToUnixUTC(packet.received_at());
+                last_altitude_ = geopos.altitude();
+            }
         }
-        if (logger && logging) {
-            logger->on_packet(packet);
+        if (logging) {
+            if (!logger) {
+                logger = std::make_unique<SondeLogger>();
+                if (logger)
+                    logger->append(logs_dir / u"SONDE_" + to_string_timestamp(rtc_time::now()) + u".TXT");
+            }
+            if (logger)
+                logger->on_packet(packet);
         }
 
         if (pmem::beep_on_packets()) {

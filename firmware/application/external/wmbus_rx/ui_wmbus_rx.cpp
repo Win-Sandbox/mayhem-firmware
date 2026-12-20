@@ -17,7 +17,7 @@ WMBusRxView::WMBusRxView(NavigationView& nav)
 
     field_frequency.set_step(10000);
 
-    receiver_model.set_modulation(ReceiverModel::Mode::WidebandFMAudio);
+    receiver_model.set_modulation(ReceiverModel::Mode::Capture);
     receiver_model.set_sampling_rate(1000000);
     receiver_model.set_baseband_bandwidth(500000);
     receiver_model.enable();
@@ -162,6 +162,7 @@ void WMBusRxView::on_data_wmbus(const WMBusPacketMessage& msg) {
 
     int first_block_size = is_format_b ? 128 : 10;
     int bytes_to_check = std::min((int)l_field + 1, first_block_size);
+    if (bytes_to_check + 2 > msg.length) return;
 
     uint16_t calc_crc = 0x0000;
     for (int i = 0; i < bytes_to_check; i++) {

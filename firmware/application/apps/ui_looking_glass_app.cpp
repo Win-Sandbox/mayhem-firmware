@@ -200,7 +200,7 @@ void GlassView::draw_line() {
             int16_t point = map(spectrum_data[xpos], 0, 255, 0, spectrum_height);
             // clear if not in peak view
             if (live_frequency_view != 2) {
-                display.fill_rectangle({{xpos, spectrum_y}, {1, screen_height - point}}, {0, 0, 0});
+                display.fill_rectangle({{xpos, spectrum_y}, {1, screen_height - spectrum_y - point}}, {0, 0, 0});
             }
             display.fill_rectangle({{xpos, screen_height - point}, {1, point}}, gradient.lut[spectrum_data[xpos]]);
             // Let the sweep advance while we draw: retune requests wait in the queue otherwise.
@@ -229,7 +229,8 @@ void GlassView::on_hide() {
 }
 
 void GlassView::on_show() {
-    display.scroll_set_area(109, screen_height - 1);  // Restart scroll on the correct coordinates
+    if (live_frequency_view == 0)
+        display.scroll_set_area(109, screen_height - 1);  // Restart scroll on the correct coordinates
     if (!paused) {
         std::fill(sweep_max.begin(), sweep_max.end(), 0);
         sweep.resume();
@@ -261,9 +262,12 @@ void GlassView::plot_marker(uint16_t pos) {
         shift_y = 16;
     }
     portapack::display.fill_rectangle({0, 100 + shift_y, screen_width, 8}, Theme::getInstance()->bg_darkest->background);  // Clear old marker and whole marker rectangle btw
-    portapack::display.fill_rectangle({pos - 2, 100 + shift_y, 5, 3}, Theme::getInstance()->fg_red->foreground);           // Red marker top
-    portapack::display.fill_rectangle({pos - 1, 103 + shift_y, 3, 3}, Theme::getInstance()->fg_red->foreground);           // Red marker middle
-    portapack::display.fill_rectangle({pos, 106 + shift_y, 1, 2}, Theme::getInstance()->fg_red->foreground);               // Red marker bottom
+    const Coord x_pos = static_cast<Coord>(pos);
+    const Coord x_top = std::max<Coord>(0, x_pos - 2);
+    const Coord x_mid = std::max<Coord>(0, x_pos - 1);
+    portapack::display.fill_rectangle({x_top, 100 + shift_y, static_cast<Dim>(5 - (x_top - (x_pos - 2))), 3}, Theme::getInstance()->fg_red->foreground);  // Red marker top
+    portapack::display.fill_rectangle({x_mid, 103 + shift_y, static_cast<Dim>(3 - (x_mid - (x_pos - 1))), 3}, Theme::getInstance()->fg_red->foreground);  // Red marker middle
+    portapack::display.fill_rectangle({x_pos, 106 + shift_y, 1, 2}, Theme::getInstance()->fg_red->foreground);                                            // Red marker bottom
 }
 
 void GlassView::update_min(int32_t v) {
@@ -356,7 +360,7 @@ GlassView::GlassView(
                   &freq_stats, &button_play});
 
     load_presets();  // Load available presets from TXT files (or default).
-    preset_index = clip<uint8_t>(preset_index, 0, presets_db.size());
+    preset_index = clip<uint8_t>(preset_index, 0, presets_db.empty() ? 0 : presets_db.size() - 1);
 
     field_frequency_min.set_value(f_min / MHZ_DIV);
     field_frequency_min.on_change = [this](int32_t v) {

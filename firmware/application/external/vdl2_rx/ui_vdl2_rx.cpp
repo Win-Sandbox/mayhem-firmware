@@ -247,8 +247,11 @@ void VDL2DetailView::paint(Painter& painter) {
     }
 }
 
+static bool vdl2_log_opened = false;
+
 VDL2RxView::VDL2RxView(NavigationView& nav)
     : nav_{nav} {
+    vdl2_log_opened = false;
     baseband::run_image(portapack::spi_flash::image_tag_vdl2_rx);
 
     add_children({&options_channel, &label_mhz, &field_rf_amp, &field_lna, &field_vga, &rssi, &channel,
@@ -265,7 +268,6 @@ VDL2RxView::VDL2RxView(NavigationView& nav)
         nav_.push<VDL2SettingsView>(vdl2_settings_);
         nav_.set_on_pop([this]() { refresh_ui(); });
     };
-    log_file_.append(logs_dir / u"VDL2.TXT");
 
     recent_view.on_select = [this](const VDL2Entry& entry) {
         show_detail(entry);
@@ -285,6 +287,7 @@ VDL2RxView::VDL2RxView(NavigationView& nav)
 }
 
 VDL2RxView::~VDL2RxView() {
+    vdl2_log_opened = false;
     receiver_model.disable();
     baseband::shutdown();
 }
@@ -302,6 +305,10 @@ void VDL2RxView::focus() {
 
 // Apply the Config screen's choices: the font of the list and detail view, the status row.
 void VDL2RxView::refresh_ui() {
+    if (vdl2_settings_.enable_log && !vdl2_log_opened) {
+        if (!log_file_.append(logs_dir / u"VDL2.TXT"))
+            vdl2_log_opened = true;
+    }
     const auto style = vdl2_settings_.small_font ? Theme::getInstance()->bg_darkest_small
                                                  : Theme::getInstance()->bg_darkest;
     recent_view.set_style(style);

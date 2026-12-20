@@ -79,8 +79,10 @@ WeFaxRxView::WeFaxRxView(NavigationView& nav)
     field_frequency.on_edit_hidden = [this]() {
         paused = false;
     };
+    audio::set_rate(audio::Rate::Hz_12000);
     audio::output::start();
     receiver_model.set_hidden_offset(WEFAX_FREQ_OFFSET);
+    receiver_model.set_modulation(ReceiverModel::Mode::Capture);
     receiver_model.set_sampling_rate(3072000);       // set the needed baseband SR.
     receiver_model.set_baseband_bandwidth(1750000);  // set  the front-end RF BW filter.
     receiver_model.enable();
@@ -135,18 +137,16 @@ void WeFaxRxView::on_image(WeFaxRxImageDataMessage msg) {
     for (uint16_t i = 0; i < msg.cnt; i += 1) {
         Color pxl = {msg.image[i], msg.image[i], msg.image[i]};
         bmp.write_next_px(pxl);
-        line_in_part++;
-        if (line_in_part == WEFAX_PX_SIZE) {
-            line_in_part = 0;
-            line_num++;
-            bmp.expand_y_delta(1);
-        }
-
         uint16_t xpos = line_in_part / (WEFAX_PX_SIZE / 240);
         if (xpos >= 240) xpos = 239;
         line_buffer[xpos] = pxl;
-        if ((line_in_part == 0)) {
+        line_in_part++;
+        if (line_in_part == WEFAX_PX_SIZE) {
+            line_in_part = 0;
             portapack::display.render_line({0, line_num + 4 * 16}, 240, line_buffer);
+            line_num++;
+            if (line_num >= screen_height - 4 * 16) line_num = 0;
+            bmp.expand_y_delta(1);
         }
     }
 }

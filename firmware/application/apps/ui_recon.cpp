@@ -892,10 +892,6 @@ void ReconView::on_statistics_update(const ChannelStatistics& statistics) {
                         button_config.set_style(Theme::getInstance()->fg_light);  // disable config while recording as it's causing an IO error pop up at exit
                         is_recording = true;
                     }
-                    // FREQ IS STRONG: GREEN and recon will pause when on_statistics_update()
-                    if ((!scanner_mode) && autosave && frequency_list.size() > 0) {
-                        recon_save_freq(freq_file_path, current_index, false);
-                    }
                 }
                 if (wait >= 0) {
                     timer = wait;
@@ -1350,6 +1346,7 @@ void ReconView::start_repeat() {
             File capture_file;
             auto error = capture_file.open(rawfile);
             if (error) {
+                stop_repeat(false);
                 repeat_file_error(rawfile, "Can't open file to send for size");
                 return;
             }
@@ -1401,6 +1398,7 @@ void ReconView::start_repeat() {
     auto reader = std::make_unique<FileConvertReader>();
     auto error = reader->open(rawfile);
     if (error) {
+        stop_repeat(false);
         repeat_file_error(rawfile, "Can't open file to send to thread");
         return;
     }

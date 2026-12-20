@@ -45,7 +45,6 @@ MorseRadioView::MorseRadioView(ui::NavigationView& nav)
         receiver_model.disable();
         morse_decoder_.resetLearning();
         if (mode == MORSE_NFM) {
-            receiver_model.set_am_configuration(4);
             receiver_model.set_modulation(ReceiverModel::Mode::NarrowbandFMAudio);
             field_squelch.set_style(Theme::getInstance()->option_active);
             field_squelch.set_focusable(true);
@@ -57,9 +56,9 @@ MorseRadioView::MorseRadioView(ui::NavigationView& nav)
             if (mode == MORSE_AM_CW || mode == MORSE_AM_DSB)
                 receiver_model.set_am_configuration(7);
             else if (mode == MORSE_AM_USB)
-                receiver_model.set_am_configuration(9);
+                receiver_model.set_am_configuration(8);
             else  // LSB
-                receiver_model.set_am_configuration(10);
+                receiver_model.set_am_configuration(9);
             field_squelch.set_style(Theme::getInstance()->fg_dark);
             field_squelch.set_focusable(false);
         }
@@ -67,11 +66,11 @@ MorseRadioView::MorseRadioView(ui::NavigationView& nav)
         send_morse_config();
 
         audio::output::start();
-        receiver_model.set_headphone_volume(receiver_model.headphone_volume());  // WM8731 hack.
 
         receiver_model.set_sampling_rate(3072000);
         receiver_model.set_baseband_bandwidth(1750000);
         receiver_model.enable();
+        receiver_model.set_headphone_volume(receiver_model.headphone_volume());  // WM8731 hack.
     };
     options_mode.set_selected_index(saved_mode);
 
@@ -232,7 +231,8 @@ void MorseRadioView::on_data(const MorseRXDataMessage* message) {
 
     txt_clip.hidden(!message->clipped);
 
-    for (uint8_t i = 0; i <= message->state_cnt; ++i) {
+    const uint8_t max_idx = std::min<uint8_t>(message->state_cnt, 4);
+    for (uint8_t i = 0; i <= max_idx; ++i) {
         r = ProcessSignal(message->state_durations[i]);
         auto result = morse_decoder_.handleInput((r != 0) ? r : 0);
         if (result.isValid()) {

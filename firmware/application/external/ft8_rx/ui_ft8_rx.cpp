@@ -79,7 +79,8 @@ FT8RxView::FT8RxView(NavigationView& nav)
 
     /* FT8 occupies 50 Hz per signal inside a 2.5 kHz sub-band, but the decoder needs the
      * whole sub-band at once, so the receiver runs wide and the channel filter narrows it.
-     * set_modulation() is deliberately not called: it would replace the FT8 baseband image. */
+     * Mode::Capture prevents enable() from sending an unrelated demodulator config. */
+    receiver_model.set_modulation(ReceiverModel::Mode::Capture);
     receiver_model.set_sampling_rate(sampling_rate);
     receiver_model.set_baseband_bandwidth(baseband_bandwidth);
     receiver_model.enable();

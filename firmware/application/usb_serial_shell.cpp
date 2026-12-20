@@ -193,6 +193,10 @@ static void cmd_screenframe(BaseSequentialStream* chp, int argc, char* argv[]) {
     (void)argv;
 
     auto evtd = getEventDispatcherInstance();
+    if (evtd == NULL) {
+        chprintf(chp, "error\r\n");
+        return;
+    }
     evtd->enter_shell_working_mode();
 
     for (int i = 0; i < ui::screen_height; i++) {
@@ -235,6 +239,10 @@ static void cmd_screenframeshort(BaseSequentialStream* chp, int argc, char* argv
     (void)argc;
     (void)argv;
     auto evtd = getEventDispatcherInstance();
+    if (evtd == NULL) {
+        chprintf(chp, "error\r\n");
+        return;
+    }
     evtd->enter_shell_working_mode();
     char buffer[USBSERIAL_BUFFERS_SIZE];
     size_t wp = 0;
@@ -269,8 +277,8 @@ static void cmd_write_memory(BaseSequentialStream* chp, int argc, char* argv[]) 
         return;
     }
 
-    uint32_t address = (uint32_t)strtol(argv[0], NULL, 16);
-    uint32_t value = (uint32_t)strtol(argv[1], NULL, 16);
+    uint32_t address = (uint32_t)strtoul(argv[0], NULL, 16);
+    uint32_t value = (uint32_t)strtoul(argv[1], NULL, 16);
 
     if (value_length == 10) {
         uint32_t* data_pointer = (uint32_t*)address;
@@ -289,7 +297,7 @@ static void cmd_read_memory(BaseSequentialStream* chp, int argc, char* argv[]) {
         return;
     }
 
-    int address = (int)strtol(argv[0], NULL, 16);
+    uint32_t address = (uint32_t)strtoul(argv[0], NULL, 16);
     uint32_t* data_pointer = (uint32_t*)address;
 
     chprintf(chp, "%x\r\n", *data_pointer);
@@ -311,6 +319,10 @@ static void cmd_button(BaseSequentialStream* chp, int argc, char* argv[]) {
 
     // Wait two frame syncs to ensure action has painted
     auto evtd = getEventDispatcherInstance();
+    if (evtd == NULL) {
+        chprintf(chp, "error\r\n");
+        return;
+    }
     evtd->wait_finish_frame();
     evtd->wait_finish_frame();
 
@@ -333,6 +345,7 @@ static void cmd_touch(BaseSequentialStream* chp, int argc, char* argv[]) {
     auto evtd = getEventDispatcherInstance();
     if (evtd == NULL) {
         chprintf(chp, "error\r\n");
+        return;
     }
     evtd->emulateTouch({{x, y}, ui::TouchEvent::Type::Start});
     evtd->emulateTouch({{x, y}, ui::TouchEvent::Type::End});
@@ -354,6 +367,7 @@ static void cmd_keyboard(BaseSequentialStream* chp, int argc, char* argv[]) {
     auto evtd = getEventDispatcherInstance();
     if (evtd == NULL) {
         chprintf(chp, "error\r\n");
+        return;
     }
 
     size_t data_string_len = strlen(argv[0]);
@@ -507,7 +521,7 @@ static void cpld_info(BaseSequentialStream* chp, int argc, char* argv[]) {
             cpld.prepare_read(0x0000);
 
             for (size_t i = 0; i < 3328; i++) {
-                uint16_t data = cpld.read();
+                uint32_t data = cpld.read();
                 crc.process_byte((data >> 0) & 0xff);
                 crc.process_byte((data >> 8) & 0xff);
                 crc.process_byte((data >> 16) & 0xff);
@@ -517,7 +531,7 @@ static void cpld_info(BaseSequentialStream* chp, int argc, char* argv[]) {
             cpld.prepare_read(0x0001);
 
             for (size_t i = 0; i < 512; i++) {
-                uint16_t data = cpld.read();
+                uint32_t data = cpld.read();
                 crc.process_byte((data >> 0) & 0xff);
                 crc.process_byte((data >> 8) & 0xff);
                 crc.process_byte((data >> 16) & 0xff);

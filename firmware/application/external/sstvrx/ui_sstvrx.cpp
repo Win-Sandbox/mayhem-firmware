@@ -99,7 +99,6 @@ SstvRxView::SstvRxView(ui::NavigationView& nav)
 
     // Initialize audio with proper rate for SSTV
     audio::set_rate(audio::Rate::Hz_48000);
-    audio::output::start();
 
     // Configure receiver with optimal settings for SSTV
     // NOTE: Do NOT set modulation mode - SSTV uses a custom baseband processor
@@ -190,9 +189,9 @@ SstvRxView::SstvRxView(ui::NavigationView& nav)
 
 // Destructor: Ensure reception is stopped
 SstvRxView::~SstvRxView() {
-    is_receiving = true;
-    on_stop();
-    baseband::shutdown();
+    if (is_receiving) {
+        on_stop();
+    }
     SSTVRX_LOG_INFO("SSTV RX Stopped");
 }
 

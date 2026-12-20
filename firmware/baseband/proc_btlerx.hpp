@@ -84,7 +84,7 @@ class BTLERxProcessor : public BasebandProcessor {
 
     static constexpr size_t baseband_fs = 4000000;
 
-    float get_phase_diff(const complex16_t& sample0, const complex16_t& sample1);
+    bool demod_bit(const complex16_t& sample0, const complex16_t& sample1);
     uint_fast32_t crc_update(uint_fast32_t crc, const void* data, size_t data_len);
     uint_fast32_t crc24_byte(uint8_t* byte_in, int num_byte, uint32_t init_hex);
     bool crc_check(uint8_t* tmp_byte, int body_len, uint32_t crc_init);
@@ -112,34 +112,25 @@ class BTLERxProcessor : public BasebandProcessor {
         dst.data(),
         dst.size()};
 
-    static constexpr int RB_SIZE = 512;
-    uint8_t rb_buf[RB_SIZE];
+    static constexpr int RB_SIZE = 64;
+    uint8_t rb_buf[RB_SIZE]{};
 
     dsp::decimate::FIRC8xR16x24FS4Decim4 decim_0{};
 
-    dsp::demodulate::FM demod{};
-    int rb_head{-1};
-    int32_t g_threshold{0};
     uint8_t channel_number{37};
-
-    uint16_t process = 0;
 
     bool configured{false};
     BlePacketData blePacketData{};
 
     Parse_State parseState{Parse_State_Begin};
     int samples_eaten{0};
-    uint8_t bit_decision{0};
+    uint32_t access_address_{0};
+    complex16_t prev_sample_{0, 0};
     uint8_t payload_len{0};
     uint8_t pdu_type{0};
-    int32_t max_dB{0};
+    int32_t max_dB{-128};
     uint16_t packet_index{0};
     uint8_t bit_index{0};
-
-    float frequency_offset_estimate{0.0f};
-    float frequency_offset{0.0f};
-    float phase_buffer[ROLLING_WINDOW] = {0.0f};
-    int phase_buffer_index = 0;
 
     /* NB: Threads should be the last members in the class definition. */
     BasebandThread baseband_thread{baseband_fs, this, baseband::Direction::Receive};
@@ -150,7 +141,7 @@ class BTLERxProcessor : public BasebandProcessor {
 
     // clang-format off
     // Scramble table definition
-    const uint8_t scramble_table[40][42] = 
+    static constexpr uint8_t scramble_table[40][42] =
     {
         {64, 178, 188, 195, 31, 55, 74, 95, 133, 246, 156, 154, 193, 214, 197, 68, 32, 89, 222, 225, 143, 27, 165, 175, 66, 123, 78, 205, 96, 235, 98, 34, 144, 44, 239, 240, 199, 141, 210, 87, 161, 61, },
         {137, 64, 178, 188, 195, 31, 55, 74, 95, 133, 246, 156, 154, 193, 214, 197, 68, 32, 89, 222, 225, 143, 27, 165, 175, 66, 123, 78, 205, 96, 235, 98, 34, 144, 44, 239, 240, 199, 141, 210, 87, 161, },
@@ -197,7 +188,7 @@ class BTLERxProcessor : public BasebandProcessor {
     /**
      * Static table used for the table_driven implementation.
      *****************************************************************************/
-    const uint_fast32_t crc_table[256] =
+    static constexpr uint_fast32_t crc_table[256] =
     {
         0x000000, 0x01b4c0, 0x036980, 0x02dd40, 0x06d300, 0x0767c0, 0x05ba80, 0x040e40,
         0x0da600, 0x0c12c0, 0x0ecf80, 0x0f7b40, 0x0b7500, 0x0ac1c0, 0x081c80, 0x09a840,

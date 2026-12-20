@@ -55,10 +55,10 @@ void WeatherProcessor::execute(const buffer_c8_t& buffer) {
                 numg = 0;
             } else {
                 meashl = false;  // still low
-                low_estimate += ook_low_delta / OOK_EST_LOW_RATIO;
-                low_estimate += ((ook_low_delta > 0) ? 1 : -1);  // Hack to compensate for lack of fixed-point scaling
-                // Calculate default OOK high level estimate
-                high_estimate = 1.35 * low_estimate;  // Default is a ratio of low level
+                const int32_t next_low = static_cast<int32_t>(low_estimate) + (ook_low_delta / OOK_EST_LOW_RATIO) + ((ook_low_delta > 0) ? 1 : -1);
+                low_estimate = (next_low > 0) ? static_cast<uint32_t>(next_low) : 0U;
+                // Calculate default OOK high level estimate (~1.35x in integer math, avoiding double)
+                high_estimate = low_estimate + ((low_estimate * 90U + 128U) >> 8);
                 high_estimate = std::max(high_estimate, min_high_level);
                 high_estimate = std::min(high_estimate, (uint32_t)OOK_MAX_HIGH_LEVEL);
             }
@@ -165,6 +165,16 @@ void WeatherProcessor::configure(const SubGhzFPRxConfigureMessage& message) {
 
     decim_0.configure(taps_200k_wfm_decim_0.taps);
     decim_1.configure(taps_200k_wfm_decim_1.taps);
+
+    sig_state = STATE_IDLE;
+    currentHiLow = false;
+    currentDuration = 0;
+    low_estimate = 0;
+    high_estimate = min_high_level;
+    numg = 0;
+    fsk_active = false;
+    fsk_dropout = 0;
+    fsk_detect.reset();
 
     configured = true;
 }

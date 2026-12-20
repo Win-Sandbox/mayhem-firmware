@@ -31,6 +31,7 @@ class WeatherFSKDetect {
         fm_y1 = 0;
         last_re = 0;
         last_im = 0;
+        has_last = false;
     }
 
     // call it for every sample within the burst
@@ -38,6 +39,12 @@ class WeatherFSKDetect {
         // instantaneous frequency: arg(s[n] * conj(s[n-1])), PI = INT16_MAX
         re >>= 1;  // keep the products in int32 range
         im >>= 1;
+        if (!has_last) {
+            last_re = re;
+            last_im = im;
+            has_last = true;
+            return;
+        }
         int32_t pr = (int32_t)re * last_re + (int32_t)im * last_im;
         int32_t pi = (int32_t)im * last_re - (int32_t)re * last_im;
         last_re = re;
@@ -83,6 +90,14 @@ class WeatherFSKDetect {
     int16_t fm_y1 = 0;
     int16_t last_re = 0;
     int16_t last_im = 0;
+    bool has_last = false;
+
+    static inline int32_t iir_step(int32_t est, int32_t sample, int32_t div) {
+        const int32_t diff = sample - est;
+        const int32_t step = diff / div;
+        if (step != 0) return est + step;
+        return (diff > 0) ? (est + 1) : ((diff < 0) ? (est - 1) : est);
+    }
 
     static int16_t atan2_int16(int32_t y, int32_t x) {
         constexpr int32_t I_PI_4 = INT16_MAX / 4;
@@ -156,7 +171,7 @@ class WeatherFSKDetect {
                     }
                     run_len = 1;
                 } else {
-                    f1_est += fm_n / EST_FAST - f1_est / EST_FAST;
+                    f1_est = iir_step(f1_est, fm_n, EST_FAST);
                 }
                 break;
             case STATE_FH:
@@ -166,9 +181,9 @@ class WeatherFSKDetect {
                     finish_run(true);
                     run_len++;
                 } else if (fm_n > f1_est) {
-                    f1_est += fm_n / EST_FAST - f1_est / EST_FAST;
+                    f1_est = iir_step(f1_est, fm_n, EST_FAST);
                 } else {
-                    f1_est += fm_n / EST_SLOW - f1_est / EST_SLOW;
+                    f1_est = iir_step(f1_est, fm_n, EST_SLOW);
                 }
                 break;
             case STATE_FL:
@@ -178,9 +193,9 @@ class WeatherFSKDetect {
                     finish_run(false);
                     run_len++;
                 } else if (fm_n < f2_est) {
-                    f2_est += fm_n / EST_FAST - f2_est / EST_FAST;
+                    f2_est = iir_step(f2_est, fm_n, EST_FAST);
                 } else {
-                    f2_est += fm_n / EST_SLOW - f2_est / EST_SLOW;
+                    f2_est = iir_step(f2_est, fm_n, EST_SLOW);
                 }
                 break;
         }

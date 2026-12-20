@@ -28,13 +28,12 @@
 #include "event_m4.hpp"
 #include "audio_dma.hpp"
 
-inline float BTLERxProcessor::get_phase_diff(const complex16_t& sample0, const complex16_t& sample1) {
-    // Calculate the phase difference between two samples.
-    float dI = sample1.real() * sample0.real() + sample1.imag() * sample0.imag();
-    float dQ = sample1.imag() * sample0.real() - sample1.real() * sample0.imag();
-    float phase_diff = atan2f(dQ, dI);
-
-    return phase_diff;
+// For SAMPLE_PER_SYMBOL == 1, atan2f(dQ, dI) > 0 is mathematically identical
+// to dQ > 0 (imag(s1 * conj(s0)) > 0), avoiding 1 Msps libm atan2f calls.
+inline bool BTLERxProcessor::demod_bit(const complex16_t& sample0, const complex16_t& sample1) {
+    const int32_t dQ = static_cast<int32_t>(sample1.imag()) * sample0.real() -
+                       static_cast<int32_t>(sample1.real()) * sample0.imag();
+    return dQ > 0;
 }
 
 inline uint32_t BTLERxProcessor::crc_init_reorder(uint32_t crc_init) {
@@ -133,10 +132,6 @@ inline int BTLERxProcessor::verify_payload_byte(int num_payload_byte, ADV_PDU_TY
 }
 
 inline void BTLERxProcessor::resetOffsetTracking() {
-    frequency_offset = 0.0f;
-    frequency_offset_estimate = 0.0f;
-    phase_buffer_index = 0;
-    memset(phase_buffer, 0, sizeof(phase_buffer));
 }
 
 inline void BTLERxProcessor::resetBitPacketIndex() {
@@ -147,7 +142,7 @@ inline void BTLERxProcessor::resetBitPacketIndex() {
 
 inline void BTLERxProcessor::resetToDefaultState() {
     parseState = Parse_State_Begin;
-    resetOffsetTracking();
+    access_address_ = 0;
     resetBitPacketIndex();
     crc_init_internal = crc_init_reorder(crc_initalVale);
 }
@@ -155,32 +150,13 @@ inline void BTLERxProcessor::resetToDefaultState() {
 inline void BTLERxProcessor::demodulateFSKBits(int num_demod_byte) {
     for (; packet_index < num_demod_byte; packet_index++) {
         for (; bit_index < 8; bit_index++) {
-            if (samples_eaten >= (int)dst_buffer.count) {
+            if (samples_eaten >= static_cast<int>(dst_buffer.count)) {
                 return;
             }
 
-            float phaseSum = 0.0f;
-            for (int k = 0; k < SAMPLE_PER_SYMBOL; ++k) {
-                float phase = get_phase_diff(
-                    dst_buffer.p[samples_eaten + k],
-                    dst_buffer.p[samples_eaten + k + 1]);
-                phaseSum += phase;
-            }
-
-            // phaseSum /= (SAMPLE_PER_SYMBOL);
-            // phaseSum -= frequency_offset;
-
-            /*
-            alternate method. faster, but less precise. with this, you need to check against this: if (samples_eaten >= (int)dst_buffer.count + SAMPLE_PER_SYMBOL)  (not so good...)
-                        int I0 = dst_buffer.p[samples_eaten].real();
-                        int Q0 = dst_buffer.p[samples_eaten].imag();
-                        int I1 = dst_buffer.p[samples_eaten + 1 * SAMPLE_PER_SYMBOL].real();
-                        int Q1 = dst_buffer.p[samples_eaten + 1 * SAMPLE_PER_SYMBOL].imag();
-                        bool bitDecision = (I0 * Q1 - I1 * Q0) > 0 ? 1 : 0;
-            */
-
-            bool bitDecision = (phaseSum > 0.0f);
-            rb_buf[packet_index] = rb_buf[packet_index] | (bitDecision << bit_index);
+            const complex16_t& prev = (samples_eaten == 0) ? prev_sample_ : dst_buffer.p[samples_eaten - 1];
+            const bool bitDecision = demod_bit(prev, dst_buffer.p[samples_eaten]);
+            rb_buf[packet_index] = static_cast<uint8_t>(rb_buf[packet_index] | (bitDecision << bit_index));
 
             samples_eaten += SAMPLE_PER_SYMBOL;
         }
@@ -190,63 +166,43 @@ inline void BTLERxProcessor::demodulateFSKBits(int num_demod_byte) {
 }
 
 inline void BTLERxProcessor::handleBeginState() {
-    uint32_t validAccessAddress = DEFAULT_ACCESS_ADDR;
-    static uint32_t accesssAddress = 0;
+    constexpr uint32_t validAccessAddress = DEFAULT_ACCESS_ADDR;
 
-    int hit_idx = (-1);
+    int hit_idx = -1;
 
-    for (int i = samples_eaten; i < (int)dst_buffer.count; i += SAMPLE_PER_SYMBOL) {
-        float phaseDiff = 0;
+    for (int i = samples_eaten; i < static_cast<int>(dst_buffer.count); i += SAMPLE_PER_SYMBOL) {
+        const complex16_t& prev = (i == 0) ? prev_sample_ : dst_buffer.p[i - 1];
+        const bool bitDecision = demod_bit(prev, dst_buffer.p[i]);
 
-        for (int j = 0; j < SAMPLE_PER_SYMBOL; j++) {
-            phaseDiff += get_phase_diff(dst_buffer.p[i + j], dst_buffer.p[i + j + 1]);
-        }
+        access_address_ = (access_address_ >> 1) | (static_cast<uint32_t>(bitDecision) << 31);
 
-        // disabled, due to not used anywhere
-        /* phase_buffer[phase_buffer_index] = phaseDiff / (SAMPLE_PER_SYMBOL);
-        phase_buffer_index = (phase_buffer_index + 1) % ROLLING_WINDOW;
-        */
-
-        bool bitDecision = (phaseDiff > 0);
-
-        accesssAddress = (accesssAddress >> 1 | (bitDecision << 31));
-
-        int errors = __builtin_popcount(accesssAddress ^ validAccessAddress) & 0xFFFFFFFF;
-
-        if (!errors) {
+        if (access_address_ == validAccessAddress) {
             hit_idx = i + SAMPLE_PER_SYMBOL;
-
-            // disabled, due to not used anywhere
-            /* for (int k = 0; k < ROLLING_WINDOW; k++) {
-                frequency_offset_estimate += phase_buffer[k];
-            }
-            frequency_offset = frequency_offset_estimate / ROLLING_WINDOW;
-            */
-
             break;
         }
     }
 
     if (hit_idx == -1) {
         // Process more samples.
-        samples_eaten = (int)dst_buffer.count + 1;
+        samples_eaten = static_cast<int>(dst_buffer.count);
         return;
     }
 
-    samples_eaten += hit_idx;
-
+    samples_eaten = hit_idx;
+    access_address_ = 0;
+    resetBitPacketIndex();
     parseState = Parse_State_PDU_Header;
 }
 
 inline void BTLERxProcessor::handlePDUHeaderState() {
-    if (samples_eaten > (int)dst_buffer.count) {
+    if (samples_eaten >= static_cast<int>(dst_buffer.count)) {
         return;
     }
 
     demodulateFSKBits(NUM_PDU_HEADER_BYTE);
 
     if (packet_index < NUM_PDU_HEADER_BYTE || bit_index != 0) {
-        resetToDefaultState();
+        // Packet spans a 512-sample buffer boundary: preserve state for next buffer.
         return;
     }
 
@@ -269,14 +225,14 @@ inline void BTLERxProcessor::handlePDUHeaderState() {
 inline void BTLERxProcessor::handlePDUPayloadState() {
     const int num_demod_byte = (payload_len + 3);
 
-    if (samples_eaten > (int)dst_buffer.count) {
+    if (samples_eaten >= static_cast<int>(dst_buffer.count)) {
         return;
     }
 
     demodulateFSKBits(num_demod_byte + NUM_PDU_HEADER_BYTE);
 
     if (packet_index < (num_demod_byte + NUM_PDU_HEADER_BYTE) || bit_index != 0) {
-        resetToDefaultState();
+        // Packet spans a 512-sample buffer boundary: preserve state for next buffer.
         return;
     }
 
@@ -332,23 +288,21 @@ inline void BTLERxProcessor::handlePDUPayloadState() {
 void BTLERxProcessor::execute(const buffer_c8_t& buffer) {
     if (!configured) return;
 
-    // a less computationally expensive method
-    max_dB = -128;
     uint32_t max_squared = 0;
-    int8_t imag = 0;
-    int8_t real = 0;
-    void* src_p = buffer.p;
-    while (src_p < &buffer.p[buffer.count]) {
-        const uint32_t sample = *__SIMD32(src_p)++;
-        const uint32_t mag_sq = __SMUAD(sample, sample);
+    int8_t peak_real = 0;
+    int8_t peak_imag = 0;
+    for (size_t i = 0; i < buffer.count; ++i) {
+        const int32_t re = buffer.p[i].real();
+        const int32_t im = buffer.p[i].imag();
+        const uint32_t mag_sq = static_cast<uint32_t>(re * re + im * im);
         if (mag_sq > max_squared) {
             max_squared = mag_sq;
-            imag = ((complex8_t*)src_p)->imag();
-            real = ((complex8_t*)src_p)->real();
+            peak_real = static_cast<int8_t>(re);
+            peak_imag = static_cast<int8_t>(im);
         }
     }
 
-    max_dB = mag2_to_dbm_8bit_normalized(real, imag, 1.0f, 50.0f);
+    max_dB = static_cast<int32_t>(mag2_to_dbm_8bit_normalized(peak_real, peak_imag, 1.0f, 50.0f));
 
     // 4Mhz 2048 samples
     // Decimated by 4 to achieve 2048/4 = 512 samples at 1 sample per symbol.
@@ -357,7 +311,7 @@ void BTLERxProcessor::execute(const buffer_c8_t& buffer) {
 
     samples_eaten = 0;
 
-    while (samples_eaten < (int)dst_buffer.count) {
+    while (samples_eaten < static_cast<int>(dst_buffer.count)) {
         // Handle parsing based on parseState
         if (parseState == Parse_State_Begin) {
             handleBeginState();
@@ -370,6 +324,10 @@ void BTLERxProcessor::execute(const buffer_c8_t& buffer) {
         if (parseState == Parse_State_PDU_Payload) {
             handlePDUPayloadState();
         }
+    }
+
+    if (dst_buffer.count > 0) {
+        prev_sample_ = dst_buffer.p[dst_buffer.count - 1];
     }
 }
 
@@ -385,8 +343,10 @@ void BTLERxProcessor::on_beep_message(const AudioBeepMessage& message) {
 }
 
 void BTLERxProcessor::configure(const BTLERxConfigureMessage& message) {
-    channel_number = message.channel_number;
+    channel_number = (message.channel_number < 40) ? message.channel_number : 37;
     decim_0.configure(taps_BTLE_Dual_PHY.taps);
+    prev_sample_ = {0, 0};
+    resetToDefaultState();
 
     configured = true;
 }

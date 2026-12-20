@@ -74,18 +74,26 @@ void AudioNormalizer::execute_in_place(const buffer_f32_t& audio) {
         else if (val <= t_lo_)
             val = -1.0f;
         else
-            val = 0.0;
+            val = 0.0f;
     }
 }
 
+void AudioNormalizer::reset() {
+    counter_ = 0;
+    min_ = 99.0f;
+    max_ = -99.0f;
+    t_hi_ = 1.0f;
+    t_lo_ = 1.0f;
+}
+
 void AudioNormalizer::calculate_thresholds() {
-    auto center = (max_ + min_) / 2.0f;
-    auto range = (max_ - min_) / 2.0f;
+    auto center = (max_ + min_) * 0.5f;
+    auto range = (max_ - min_) * 0.5f;
 
     // 10% off center force either +/-1.0f.
     // Higher == larger dead zone.
     // Lower == more false positives.
-    auto threshold = range * 0.1;
+    auto threshold = range * 0.1f;
     t_hi_ = center + threshold;
     t_lo_ = center - threshold;
 }
@@ -101,7 +109,7 @@ bool BitQueue::pop() {
     if (count_ == 0) return false;
 
     --count_;
-    return (data_ & (1 << count_)) != 0;
+    return (data_ & (1U << count_)) != 0;
 }
 
 void BitQueue::reset() {
@@ -151,7 +159,7 @@ void BitExtractor::configure(uint32_t sample_rate) {
     // Sampling at 2x the baud rate to synchronize to bit transitions
     // without needing to know exact transition boundaries.
     for (auto& rate : known_rates_)
-        rate.sample_interval = sample_rate / (2.0 * rate.baud_rate);
+        rate.sample_interval = static_cast<float>(sample_rate) / (2.0f * static_cast<float>(rate.baud_rate));
 
     if (baud_config_ >= 0 && baud_config_ < static_cast<int8_t>(known_rates_.size())) {
         current_rate_ = &known_rates_[baud_config_];
@@ -199,7 +207,7 @@ bool BitExtractor::RateInfo::handle_sample(float sample) {
             if (!is_stable && prev_value != value) {
                 // Still looking for the clock signal but found a transition.
                 // Nudge the next sample a bit to try avoiding pulse edges.
-                samples_until_next += (sample_interval / 8.0);
+                samples_until_next += (sample_interval * 0.125f);
             } else {
                 // Either the clock has been found or both samples were
                 // (probably) in the same pulse. Send the bit.
@@ -325,7 +333,8 @@ void POCSAGProcessor::execute(const buffer_c8_t& buffer) {
     // Has there been any signal recently?
     if (squelch_history == 0) {
         // No recent signal, flush and prepare for next message.
-        if (word_extractor.current() > 0) {
+        if (word_extractor.has_sync() || word_extractor.count() > 0 ||
+            word_extractor.current() > 0 || bit_extractor.baud_rate() > 0) {
             flush();
             reset();
             send_stats();
@@ -333,7 +342,7 @@ void POCSAGProcessor::execute(const buffer_c8_t& buffer) {
 
         // Clear the audio stream before sending.
         for (size_t i = 0; i < audio.count; ++i)
-            audio.p[i] = 0.0;
+            audio.p[i] = 0.0f;
 
         audio_output.write(audio);
         return;
@@ -364,7 +373,7 @@ void POCSAGProcessor::on_message(const Message* const message) {
 
         case Message::ID::NBFMConfigure: {
             auto config = reinterpret_cast<const NBFMConfigureMessage*>(message);
-            squelch.set_threshold(config->squelch_level / 99.0);
+            squelch.set_threshold(static_cast<float>(config->squelch_level) / 99.0f);
             break;
         }
 
@@ -402,6 +411,7 @@ void POCSAGProcessor::flush() {
 }
 
 void POCSAGProcessor::reset() {
+    normalizer.reset();
     bits.reset();
     bit_extractor.reset();
     word_extractor.reset();

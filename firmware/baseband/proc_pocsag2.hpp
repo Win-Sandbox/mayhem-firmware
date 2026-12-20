@@ -48,6 +48,7 @@
 class AudioNormalizer {
    public:
     void execute_in_place(const buffer_f32_t& audio);
+    void reset();
 
    private:
     void calculate_thresholds();
@@ -55,8 +56,8 @@ class AudioNormalizer {
     uint32_t counter_ = 0;
     float min_ = 99.0f;
     float max_ = -99.0f;
-    float t_hi_ = 1.0;
-    float t_lo_ = 1.0;
+    float t_hi_ = 1.0f;
+    float t_lo_ = 1.0f;
 };
 
 /* FIFO wrapper over a uint32_t's bits. */

@@ -24,7 +24,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace uat::frame {
+namespace ui::external_app::uat_rx::frame {
 
 namespace {
 
@@ -85,44 +85,31 @@ bool contains(const char* s, const char* sub) {
 }
 
 const char* fisb_product_name(uint16_t pid, const char* text) {
-    switch (pid) {
-        case 8:
-            return "NOTAM/TFR";
-        case 11:
-            return "AIRMET";
-        case 12:
-            return "SIGMET";
-        case 13:
-            return "SUA";
-        case 14:
-            return "WINDS";
-        case 15:
-            return "G-AIRMET";
-        case 16:
-            return "METAR";
-        case 17:
-            return "TAF";
-        case 18:
-            return "PIREP";
-        case 63:
-            return "NEXRAD-R";
-        case 64:
-            return "NEXRAD-C";
-        case 413:
-            if (text) {
-                if (starts_with(text, "METAR") || contains(text, "METAR")) return "METAR";
-                if (starts_with(text, "SPECI") || contains(text, "SPECI")) return "METAR";
-                if (starts_with(text, "TAF") || contains(text, "TAF")) return "TAF";
-                if (contains(text, "PIREP") || contains(text, " UA ")) return "PIREP";
-                if (contains(text, "SIGMET")) return "SIGMET";
-                if (contains(text, "AIRMET")) return "AIRMET";
-                if (contains(text, "NOTAM")) return "NOTAM";
-                if (contains(text, "TFR")) return "TFR";
-            }
-            return "TEXT";
-        default:
-            return "FIS-B";
+    if (pid == 8) return "NOTAM/TFR";
+    if (pid == 11) return "AIRMET";
+    if (pid == 12) return "SIGMET";
+    if (pid == 13) return "SUA";
+    if (pid == 14) return "WINDS";
+    if (pid == 15) return "G-AIRMET";
+    if (pid == 16) return "METAR";
+    if (pid == 17) return "TAF";
+    if (pid == 18) return "PIREP";
+    if (pid == 63) return "NEXRAD-R";
+    if (pid == 64) return "NEXRAD-C";
+    if (pid == 413) {
+        if (text) {
+            if (starts_with(text, "METAR") || contains(text, "METAR")) return "METAR";
+            if (starts_with(text, "SPECI") || contains(text, "SPECI")) return "METAR";
+            if (starts_with(text, "TAF") || contains(text, "TAF")) return "TAF";
+            if (contains(text, "PIREP") || contains(text, " UA ")) return "PIREP";
+            if (contains(text, "SIGMET")) return "SIGMET";
+            if (contains(text, "AIRMET")) return "AIRMET";
+            if (contains(text, "NOTAM")) return "NOTAM";
+            if (contains(text, "TFR")) return "TFR";
+        }
+        return "TEXT";
     }
+    return "FIS-B";
 }
 
 char dlac_char(uint8_t c) {
@@ -341,46 +328,32 @@ bool parse_uplink(const uint8_t* b, size_t len, UplinkInfo& out) {
 }
 
 const char* addr_qual_name(uint8_t q) {
-    static constexpr const char* kNames[8] = {
+    static constexpr char kNames[8][12] = {
         "ADS-B ICAO", "Self", "TIS-B ICAO", "TIS-B Trk",
         "Surface", "Fixed Bcn", "ADS-R", "Reserved"};
     return kNames[q & 7u];
 }
 
 const char* emitter_cat_name(uint8_t cat) {
-    switch (cat) {
-        case 1:
-            return "Light";
-        case 2:
-            return "Small";
-        case 3:
-            return "Large";
-        case 4:
-            return "HighVtx";
-        case 5:
-            return "Heavy";
-        case 6:
-            return "HiPerf";
-        case 7:
-            return "Rotor";
-        case 9:
-            return "Glider";
-        case 10:
-            return "LTA";
-        case 14:
-            return "UAV";
-        case 18:
-            return "SvcVeh";
-        default:
-            return "Unk";
-    }
+    if (cat == 1) return "Light";
+    if (cat == 2) return "Small";
+    if (cat == 3) return "Large";
+    if (cat == 4) return "HighVtx";
+    if (cat == 5) return "Heavy";
+    if (cat == 6) return "HiPerf";
+    if (cat == 7) return "Rotor";
+    if (cat == 9) return "Glider";
+    if (cat == 10) return "LTA";
+    if (cat == 14) return "UAV";
+    if (cat == 18) return "SvcVeh";
+    return "Unk";
 }
 
 const char* emergency_name(uint8_t emg) {
-    static constexpr const char* kEmg[8] = {
+    static constexpr char kEmg[8][10] = {
         "None", "General", "Medical", "MinFuel",
         "NoComm", "Unlawful", "Downed", "Rsvd"};
     return kEmg[emg & 7u];
 }
 
-}  // namespace uat::frame
+}  // namespace ui::external_app::uat_rx::frame

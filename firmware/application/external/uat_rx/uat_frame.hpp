@@ -25,7 +25,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace uat::frame {
+namespace ui::external_app::uat_rx::frame {
 
 struct AdsbInfo {
     uint8_t payload_type{0};  // 0 = basic, 1..6 = long
@@ -86,6 +86,6 @@ const char* addr_qual_name(uint8_t q);
 const char* emitter_cat_name(uint8_t cat);
 const char* emergency_name(uint8_t emg);
 
-}  // namespace uat::frame
+}  // namespace ui::external_app::uat_rx::frame
 
 #endif /*__UAT_FRAME_H__*/

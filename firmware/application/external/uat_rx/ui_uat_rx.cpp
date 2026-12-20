@@ -105,11 +105,11 @@ void UATDetailView::paint(Painter& painter) {
 
     const auto& a = entry_.adsb;
     line("ICAO " + to_string_hex(a.icao, 6) + " T" + to_string_dec_uint(a.payload_type) +
-         " " + uat::frame::addr_qual_name(a.addr_qual));
+         " " + frame::addr_qual_name(a.addr_qual));
     if (a.has_mode_status) {
         line(std::string(a.is_callsign ? "CS " : "SQ ") +
              (a.callsign[0] ? std::string(a.callsign) : std::string("---")) +
-             " " + uat::frame::emitter_cat_name(a.emitter_cat));
+             " " + frame::emitter_cat_name(a.emitter_cat));
     }
     if (a.has_position) {
         line("Lat " + format_coord_e5(a.lat_e5));
@@ -126,7 +126,7 @@ void UATDetailView::paint(Painter& painter) {
         line("VR  " + to_string_dec_int(a.vrate_fpm) + " fpm" + (a.vrate_is_geo ? " GEO" : " BARO"));
     }
     if (a.has_mode_status) {
-        line("Emg:" + std::string(uat::frame::emergency_name(a.emergency)) +
+        line("Emg:" + std::string(frame::emergency_name(a.emergency)) +
              " SIL:" + to_string_dec_uint(a.sil) +
              " NAC:" + to_string_dec_uint(a.nacp));
     }
@@ -203,8 +203,8 @@ void UATRxView::on_frame(const UatFrameMessage& message) {
     const uint32_t now_s = rtc_seconds();
 
     if (message.is_uplink != 0) {
-        uat::frame::UplinkInfo info{};
-        if (!uat::frame::parse_uplink(message.data, message.length, info)) {
+        frame::UplinkInfo info{};
+        if (!frame::parse_uplink(message.data, message.length, info)) {
             return;
         }
         const UATEntry::Key key = UATEntry::UPLINK_FLAG |
@@ -238,8 +238,8 @@ void UATRxView::on_frame(const UatFrameMessage& message) {
         return;
     }
 
-    uat::frame::AdsbInfo info{};
-    if (!uat::frame::parse_adsb(message.data, message.length, info)) {
+    frame::AdsbInfo info{};
+    if (!frame::parse_adsb(message.data, message.length, info)) {
         return;
     }
     const UATEntry::Key key = info.icao & 0xFFFFFFu;

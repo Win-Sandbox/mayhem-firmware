@@ -50,8 +50,8 @@ struct UATEntry {
     int16_t freq_offset_hz{0};
     uint8_t rs_errors{0};
 
-    uat::frame::AdsbInfo adsb{};
-    uat::frame::UplinkInfo uplink{};
+    frame::AdsbInfo adsb{};
+    frame::UplinkInfo uplink{};
 
     UATEntry() = default;
     explicit UATEntry(const Key key)

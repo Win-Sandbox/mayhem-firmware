@@ -74,22 +74,16 @@ static char sanitize_field_char(char c) {
 static const char* oooi_tag(const std::string& label) {
     if (label.size() != 2 || label[0] != 'Q')
         return "";
-    switch (label[1]) {
-        case 'A':
-        case 'P':
-            return "OUT";
-        case 'B':
-        case 'Q':
-            return "OFF";
-        case 'C':
-        case 'R':
-            return "ON";
-        case 'D':
-        case 'S':
-            return "IN";
-        default:
-            return "";
-    }
+    const char c = label[1];
+    if (c == 'A' || c == 'P')
+        return "OUT";
+    if (c == 'B' || c == 'Q')
+        return "OFF";
+    if (c == 'C' || c == 'R')
+        return "ON";
+    if (c == 'D' || c == 'S')
+        return "IN";
+    return "";
 }
 
 AcarsDecoded acars_decode(const std::string& raw, uint8_t crc0, uint8_t crc1) {

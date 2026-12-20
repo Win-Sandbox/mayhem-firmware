@@ -77,6 +77,14 @@ void VDL2Entry::update(const Frame& frame) {
     last_seen = rtc_time::now();
     if (frame.kind == Frame::Kind::Link) {
         link++;
+        if (ground()) {
+            if (!frame.gs_airport.empty())
+                reg = frame.gs_airport;
+            if (!frame.gs_position.empty())
+                model = frame.gs_position;
+            if (!frame.gs_alt_freq.empty())
+                operator_ = frame.gs_alt_freq;
+        }
         return;
     }
     if (frame.kind == Frame::Kind::Data) {
@@ -215,7 +223,11 @@ void VDL2DetailView::paint(Painter& painter) {
     };
 
     if (entry_.ground()) {
-        line("Ground " + icao_hex(entry_.address()));
+        line("Ground " + icao_hex(entry_.address()) + (entry_.reg.empty() ? "" : "  " + entry_.reg));
+        if (!entry_.model.empty())
+            line("Pos    " + entry_.model);
+        if (!entry_.operator_.empty())
+            line("Freq   " + entry_.operator_ + " MHz");
     } else {
         // Two fields a row, "Reg" over "Type".
         std::string flight = entry_.flight;
@@ -247,11 +259,8 @@ void VDL2DetailView::paint(Painter& painter) {
     }
 }
 
-static bool vdl2_log_opened = false;
-
 VDL2RxView::VDL2RxView(NavigationView& nav)
     : nav_{nav} {
-    vdl2_log_opened = false;
     baseband::run_image(portapack::spi_flash::image_tag_vdl2_rx);
 
     add_children({&options_channel, &label_mhz, &field_rf_amp, &field_lna, &field_vga, &rssi, &channel,
@@ -262,11 +271,17 @@ VDL2RxView::VDL2RxView(NavigationView& nav)
     options_channel.on_change = [](size_t, OptionsField::value_t f) {
         receiver_model.set_target_frequency(f);
     };
-    options_channel.set_by_value(receiver_model.target_frequency());
+    const auto freq = receiver_model.target_frequency();
+    options_channel.set_by_value(freq);
+    if (options_channel.selected_index_value() != freq)
+        receiver_model.set_target_frequency(options_channel.selected_index_value());
 
     button_config.on_select = [this](Button&) {
         nav_.push<VDL2SettingsView>(vdl2_settings_);
-        nav_.set_on_pop([this]() { refresh_ui(); });
+        nav_.set_on_pop([this]() {
+            log_failed_ = false;
+            refresh_ui();
+        });
     };
 
     recent_view.on_select = [this](const VDL2Entry& entry) {
@@ -287,7 +302,6 @@ VDL2RxView::VDL2RxView(NavigationView& nav)
 }
 
 VDL2RxView::~VDL2RxView() {
-    vdl2_log_opened = false;
     receiver_model.disable();
     baseband::shutdown();
 }
@@ -305,9 +319,11 @@ void VDL2RxView::focus() {
 
 // Apply the Config screen's choices: the font of the list and detail view, the status row.
 void VDL2RxView::refresh_ui() {
-    if (vdl2_settings_.enable_log && !vdl2_log_opened) {
+    if (vdl2_settings_.enable_log && !log_opened_ && !log_failed_) {
         if (!log_file_.append(logs_dir / u"VDL2.TXT"))
-            vdl2_log_opened = true;
+            log_opened_ = true;
+        else
+            log_failed_ = true;
     }
     const auto style = vdl2_settings_.small_font ? Theme::getInstance()->bg_darkest_small
                                                  : Theme::getInstance()->bg_darkest;
@@ -359,9 +375,10 @@ void VDL2RxView::update_entry(const VDL2Entry::Key key, const Frame& frame) {
 }
 
 void VDL2RxView::on_frame(const VDL2FrameMessage& message) {
-    const size_t length = (message.length < VDL2FrameMessage::MAX_LENGTH) ? message.length : VDL2FrameMessage::MAX_LENGTH;
+    const bool truncated = (message.length > VDL2FrameMessage::MAX_LENGTH);
+    const size_t length = truncated ? VDL2FrameMessage::MAX_LENGTH : message.length;
     Frame frame{};
-    if (!parse_frame(message.data, length, frame))
+    if (!parse_frame(message.data, length, frame, truncated))
         return;
 
     frames_++;
@@ -375,11 +392,24 @@ void VDL2RxView::on_frame(const VDL2FrameMessage& message) {
     if (frame.ground_station())
         update_entry(frame.ground_station() | VDL2Entry::GROUND_FLAG, frame);
 
-    if (vdl2_settings_.enable_log && frame.kind == Frame::Kind::ACARS) {
-        log_file_.write_entry(
-            icao_hex(frame.src) + ">" + icao_hex(frame.dst) + " " + frame.reg + " " + frame.flight +
-            " " + frame.label + " " + frame.msg_num + " " + frame.text +
-            " (" + to_string_dec_int(message.offset_hz) + " Hz)");
+    if (vdl2_settings_.enable_log && log_opened_) {
+        std::string line = icao_hex(frame.src) + ">" + icao_hex(frame.dst) +
+                           (frame.cr ? " R " : " C ") + subtype_name(frame.subtype);
+        if (frame.kind == Frame::Kind::ACARS) {
+            line += " " + frame.reg + " " + frame.flight + " " + frame.label +
+                    " " + frame.msg_num + " " + frame.text;
+        } else if (frame.kind == Frame::Kind::Data) {
+            line += " len=" + to_string_dec_uint(message.length);
+        } else {
+            if (!frame.gs_airport.empty())
+                line += " apt=" + frame.gs_airport;
+            if (!frame.gs_position.empty())
+                line += " pos=" + frame.gs_position;
+            if (!frame.gs_alt_freq.empty())
+                line += " freq=" + frame.gs_alt_freq;
+        }
+        line += " (" + to_string_dec_int(message.offset_hz) + " Hz)";
+        log_file_.write_entry(line);
     }
 }
 
@@ -396,7 +426,7 @@ void RecentEntriesTable<external_app::vdl2_rx::VDL2Entries>::draw(
     RecentEntriesColumns& columns) {
     const std::string fields[] = {
         to_string_hex(entry.address(), 6),
-        entry.ground() ? "GROUND" : entry.reg,
+        entry.ground() ? (entry.reg.empty() ? "GROUND" : entry.reg) : entry.reg,
         entry.flight,
         to_string_dec_uint(entry.frames),
     };

@@ -43,6 +43,10 @@ namespace ui::external_app::acars_rx {
 // plus the two trailing CRC bytes (residue zero); crc_ok reflects that result.
 struct AcarsDecoded {
     bool crc_ok{false};
+    bool fec_repaired{false};
+    bool etb{false};
+    char mode{'\0'};
+    char ack{'\0'};
     std::string reg{};
     std::string label{};
     std::string flight_id{};
@@ -59,9 +63,6 @@ struct AcarsDecoded {
 // bytes received after it. Returns a partially-filled AcarsDecoded (txt error
 // only) if the frame is too short.
 AcarsDecoded acars_decode(const std::string& raw, uint8_t crc0, uint8_t crc1);
-
-// Format a decoded ACARS message for logging.
-std::string acars_format(const AcarsDecoded& msg);
 
 class ACARSLogger {
    public:
@@ -260,7 +261,9 @@ class ACARSAppView : public View {
     AcarsDetailView detail_view{messages_};
 
     std::unique_ptr<ACARSLogger> logger{};
+    bool log_failed_{false};
 
+    bool ensure_logger();
     void on_packet(const ACARSPacketMessage* packet);
     void update_status();
     void refresh_ui();

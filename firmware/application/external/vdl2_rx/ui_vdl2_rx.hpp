@@ -190,6 +190,8 @@ class VDL2RxView : public View {
         }};
 
     LogFile log_file_{};
+    bool log_opened_{false};
+    bool log_failed_{false};
     VDL2Entries recent_{};
     uint32_t frames_{0};
 

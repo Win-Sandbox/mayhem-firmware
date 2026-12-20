@@ -35,13 +35,57 @@
 #define STX 0x02
 #define ETX 0x83
 #define ETB 0x97
-#define DLE 0x7f
+#define DEL 0x7f
 
 static constexpr float kThreePiHalf = 4.71238898038f;     // 3*pi/2
 static constexpr float kThreePiQuarter = 2.35619449019f;  // 3*pi/4
 static constexpr float kTwoPi = 6.28318530718f;
 static constexpr float kInvSqrt2 = 0.70710678118f;
 static constexpr float kInv32768 = 1.0f / 32768.0f;
+
+// Reflected CRC-16/CCITT (poly 0x8408), nibble lookup table (32 B ROM).
+static constexpr uint16_t kCrc16Nibble[16] = {
+    0x0000,
+    0x1081,
+    0x2102,
+    0x3183,
+    0x4204,
+    0x5285,
+    0x6306,
+    0x7387,
+    0x8408,
+    0x9489,
+    0xA50A,
+    0xB58B,
+    0xC60C,
+    0xD68D,
+    0xE70E,
+    0xF78F,
+};
+
+static uint16_t acars_crc_update(uint16_t crc, uint8_t b) {
+    crc ^= b;
+    crc = static_cast<uint16_t>((crc >> 4) ^ kCrc16Nibble[crc & 0x0FU]);
+    crc = static_cast<uint16_t>((crc >> 4) ^ kCrc16Nibble[crc & 0x0FU]);
+    return crc;
+}
+
+static uint16_t acars_crc_compute(const char* data, size_t len, uint8_t crc0, uint8_t crc1) {
+    uint16_t crc = 0x0000;
+    for (size_t i = 0; i < len; i++)
+        crc = acars_crc_update(crc, static_cast<uint8_t>(data[i]));
+    crc = acars_crc_update(crc, crc0);
+    crc = acars_crc_update(crc, crc1);
+    return crc;
+}
+
+// Syndrome delta for flipping bit mask `mask` with `tail_zeros` bytes following it.
+static uint16_t acars_crc_delta(size_t tail_zeros, uint8_t mask) {
+    uint16_t crc = acars_crc_update(0x0000, mask);
+    for (size_t i = 0; i < tail_zeros; i++)
+        crc = acars_crc_update(crc, 0x00);
+    return crc;
+}
 
 struct BiquadCoeffs {
     float b0;
@@ -79,10 +123,14 @@ void ACARSProcessor::build_matched_filter() {
     // oversampled filter phase is constant, so the decimated taps are fixed.
     const float c = kTwoPi * HALF_SPACING_HZ / INTRATE;
     const float centre = (FLEN - 1) / 2.0f;
+    float energy = 0.0f;
     for (int i = 0; i < FLEN; i++) {
         float t = std::cos(c * (i - centre));
-        mf_taps[i] = (t < 0.0f) ? 0.0f : t;
+        const float tap = (t < 0.0f) ? 0.0f : t;
+        mf_taps[i] = tap;
+        energy += tap * tap;
     }
+    mf_energy_ = energy;
 }
 
 void ACARSProcessor::update_nco_step() {
@@ -123,16 +171,22 @@ void ACARSProcessor::execute(const buffer_c8_t& buffer) {
         }
 
         const float env = __builtin_sqrtf(re * re + im * im) * kInv32768;
-        audio[i] = env;
+
+        // DC blocker on the AM envelope (tau ~5.2 ms @ 38.4 kHz).
+        // Feed DC-blocked audio to both the monitor resampler and the MSK demodulator.
+        const float y = env - dc_x1 + DC_ALPHA * dc_y1;
+        dc_x1 = env;
+        dc_y1 = y;
+        audio[i] = y;
 
         // Resample 38.4 kHz -> 24.0 kHz (exact 8:5 linear interpolation: 32 -> 20 samples).
         if (resample_phase <= 0 && out_n < audio_24k.size()) {
             const float t = static_cast<float>(5 + resample_phase) * 0.2f;
-            audio_24k[out_n++] = prev_audio + (env - prev_audio) * t;
+            audio_24k[out_n++] = prev_audio + (y - prev_audio) * t;
             resample_phase += 8;
         }
         resample_phase -= 5;
-        prev_audio = env;
+        prev_audio = y;
     }
 
     audio_output.write(buffer_f32_t{audio_24k.data(), out_n, 24000});
@@ -142,7 +196,7 @@ void ACARSProcessor::execute(const buffer_c8_t& buffer) {
     }
 }
 
-std::complex<float> ACARSProcessor::eval_matched_filter() const {
+std::complex<float> ACARSProcessor::eval_matched_filter(float* out_mag) const {
     std::complex<float> v{0.0f, 0.0f};
     for (int j = 0; j < FLEN; j++) {
         const float tap = mf_taps[j];
@@ -150,15 +204,15 @@ std::complex<float> ACARSProcessor::eval_matched_filter() const {
             v += tap * inb[(inb_idx + j) % FLEN];
         }
     }
-    const float lvl = std::abs(v) + 1e-8f;
+    const float mag = std::abs(v);
+    if (out_mag)
+        *out_mag = mag;
+    const float lvl = mag + 1e-8f;
     return v / lvl;
 }
 
-void ACARSProcessor::consume_sample(float in) {
-    // DC blocker on the AM envelope (tau ~5.2 ms @ 38.4 kHz).
-    const float y = in - dc_x1 + DC_ALPHA * dc_y1;
-    dc_x1 = in;
-    dc_y1 = y;
+void ACARSProcessor::consume_sample(float y) {
+    y_pwr_ += (y * y - y_pwr_) * 0.01f;
 
     // Mix down to baseband with the carrier NCO.
     nco *= nco_step;
@@ -191,7 +245,8 @@ void ACARSProcessor::consume_sample(float in) {
 
     if (MskClk >= kThreePiHalf - base_s * 0.5f) {
         mid_done = false;
-        const std::complex<float> v = eval_matched_filter();
+        float mf_mag = 0.0f;
+        const std::complex<float> v = eval_matched_filter(&mf_mag);
 
         // Phase-differential bit decision (acarsdec msk.c).
         MskS++;
@@ -216,15 +271,23 @@ void ACARSProcessor::consume_sample(float in) {
             dphi = -1.0f;
 
         // 2nd-order PI carrier PLL: proportional phase nudge + clamped frequency integrator.
-        const float p_rad = PLL_KP * dphi;
-        nco *= std::complex<float>(std::cos(p_rad), -std::sin(p_rad));
+        // In WSYN with no strong coherent 1800 Hz tone, gently decay MskDf so thermal noise
+        // cannot walk the carrier offset to the rail before a burst arrives.
+        const bool weak_carrier = (curr_state == WSYN) && (mf_mag * mf_mag < 3.0f * mf_energy_ * y_pwr_);
+        if (weak_carrier) {
+            MskDf *= 0.999f;
+            update_nco_step();
+        } else {
+            const float p_rad = PLL_KP * dphi;
+            nco *= std::complex<float>(std::cos(p_rad), -std::sin(p_rad));
 
-        MskDf += PLL_KI * dphi;
-        if (MskDf > df_max)
-            MskDf = df_max;
-        else if (MskDf < -df_max)
-            MskDf = -df_max;
-        update_nco_step();
+            MskDf += PLL_KI * dphi;
+            if (MskDf > df_max)
+                MskDf = df_max;
+            else if (MskDf < -df_max)
+                MskDf = -df_max;
+            update_nco_step();
+        }
 
         // Adjust symbol clock phase (clamped to +/- half sample).
         float t_adj = TIMING_KT * t_err;
@@ -252,8 +315,76 @@ void ACARSProcessor::reset_acars() {
     parity_errors = 0;
 }
 
-void ACARSProcessor::push_frame() {
-    message.state = 255;  // real payload, not a debug packet
+uint8_t ACARSProcessor::verify_and_fix_crc() {
+    const size_t len = message.msg_len;
+    const uint16_t base_crc = acars_crc_compute(message.message, len, message.crc[0], message.crc[1]);
+    if (base_crc == 0)
+        return 255;  // clean CRC
+
+    // Keep only parity-error indices inside message[0..len-1] (DEL fallback trims last 3 bytes).
+    uint8_t perr[MAXPERR]{};
+    int n_perr = 0;
+    const int tracked = (parity_errors < MAXPERR) ? parity_errors : MAXPERR;
+    for (int i = 0; i < tracked; i++) {
+        if (parity_err_idx[i] < len)
+            perr[n_perr++] = parity_err_idx[i];
+    }
+
+    if (n_perr == 1) {
+        // Parity-assisted 1-bit recovery in the single odd-parity-failing byte.
+        const size_t tz = len + 1 - perr[0];
+        for (int b = 0; b < 8; b++) {
+            const uint8_t mask = static_cast<uint8_t>(1u << b);
+            if ((base_crc ^ acars_crc_delta(tz, mask)) == 0) {
+                message.message[perr[0]] = static_cast<char>(static_cast<uint8_t>(message.message[perr[0]]) ^ mask);
+                return 254;
+            }
+        }
+    } else if (n_perr == 0) {
+        // CRC byte 1-bit flip recovery (no parity errors in TXT body).
+        for (int ci = 0; ci < 2; ci++) {
+            const size_t tz = static_cast<size_t>(1 - ci);
+            for (int b = 0; b < 8; b++) {
+                const uint8_t mask = static_cast<uint8_t>(1u << b);
+                if ((base_crc ^ acars_crc_delta(tz, mask)) == 0) {
+                    message.crc[ci] ^= mask;
+                    return 254;
+                }
+            }
+        }
+    } else if (n_perr == 2) {
+        // Parity-assisted 2-bit recovery across the two failing bytes (8x8 = 64 XOR checks).
+        const size_t tz0 = len + 1 - perr[0];
+        const size_t tz1 = len + 1 - perr[1];
+        uint16_t d0[8]{};
+        uint16_t d1[8]{};
+        for (int b = 0; b < 8; b++) {
+            const uint8_t mask = static_cast<uint8_t>(1u << b);
+            d0[b] = acars_crc_delta(tz0, mask);
+            d1[b] = acars_crc_delta(tz1, mask);
+        }
+        for (int b0 = 0; b0 < 8; b0++) {
+            const uint16_t r0 = static_cast<uint16_t>(base_crc ^ d0[b0]);
+            for (int b1 = 0; b1 < 8; b1++) {
+                if ((r0 ^ d1[b1]) == 0) {
+                    message.message[perr[0]] = static_cast<char>(static_cast<uint8_t>(message.message[perr[0]]) ^ (1u << b0));
+                    message.message[perr[1]] = static_cast<char>(static_cast<uint8_t>(message.message[perr[1]]) ^ (1u << b1));
+                    return 254;
+                }
+            }
+        }
+    }
+
+    return 253;  // unfixable CRC error
+}
+
+void ACARSProcessor::push_frame(bool has_terminator) {
+    if (message.msg_len < MIN_FRAME_LEN)
+        return;
+    const uint8_t st = verify_and_fix_crc();
+    if (st == 253 && !has_terminator)
+        return;  // drop unfixable DEL-fallback candidates to suppress noise spam
+    message.state = st;
     shared_memory.application_queue.push(message);
 }
 
@@ -303,6 +434,9 @@ void ACARSProcessor::process_byte(uint8_t r) {
             }
             message.message[message.msg_len++] = r;
             if (!ParityCheck::parity_check(r)) {
+                if (parity_errors < MAXPERR) {
+                    parity_err_idx[parity_errors] = static_cast<uint8_t>(message.msg_len - 1);
+                }
                 parity_errors++;
                 if (parity_errors > MAXPERR) {
                     reset_acars();
@@ -313,17 +447,18 @@ void ACARSProcessor::process_byte(uint8_t r) {
                 curr_state = CRC1;
                 break;
             }
-            if (message.msg_len > 240) {
-                reset_acars();
-                break;
-            }
-            if (message.msg_len > 20 && r == DLE) {
-                // Fallback: no ETX seen, last bytes before DLE are the CRC.
+            if (message.msg_len >= 17 && r == DEL) {
+                // Fallback: no ETX/ETB seen, last bytes before DEL are the CRC.
                 message.msg_len -= 3;
                 message.crc[0] = message.message[message.msg_len];
                 message.crc[1] = message.message[message.msg_len + 1];
-                push_frame();
+                push_frame(false);
                 reset_acars();
+                break;
+            }
+            if (message.msg_len >= 247) {
+                reset_acars();
+                break;
             }
             break;
 
@@ -335,7 +470,7 @@ void ACARSProcessor::process_byte(uint8_t r) {
 
         case CRC2:
             message.crc[1] = r;
-            push_frame();
+            push_frame(true);
             curr_state = ACARS_END;
             nbits = 8;
             break;

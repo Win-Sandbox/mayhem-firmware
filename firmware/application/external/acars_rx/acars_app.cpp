@@ -33,19 +33,17 @@ using namespace portapack;
 
 namespace ui::external_app::acars_rx {
 
-// ACARS frame field layout (0-based byte offsets):
-//   [0]          SOH framing byte   (skipped)
-//   [1..7]       Aircraft registration (7 chars)
-//   [8]          STX framing byte   (skipped)
-//   [9..10]      Label              (2 chars)
-//   [11]         Block ID           (1 char)
-//   [12..14]     Message number     (3 chars)
-//   [15..20]     Flight ID          (6 chars)
-//   [21..N-3]    Free-text payload  (variable)
-//   [N-2..N-1]   CRC-16/CCITT      (2 bytes, MSB first, NOT part of payload)
+// ACARS (ARINC 618) frame body layout (0-based offsets after SYN/SYN/SOH):
+//   [0]          Mode byte          (e.g. '2')
+//   [1..7]       Aircraft reg       (7 chars, left-padded with '.' or ' ')
+//   [8]          Technical ACK      (0x15 NAK, or printable ack char)
+//   [9..10]      Label              (2 chars; second char 0x7F -> 'd')
+//   [11]         Block ID           ('0'..'9' downlink, 'A'..'Z' uplink)
+//   [12]         Block start        (STX 0x02 with body, ETX 0x03 empty body)
+//   [13..N-2]    Body (downlink: [13..16] msg num, [17..22] flight id, [23..] text)
+//   [N-1]        Block end          (ETX 0x03 final, ETB 0x17 continuation)
+//   Followed by 2 CRC-16/CCITT bytes (poly 0x8408, reflected, LSB first).
 //
-// Minimum valid frame: 21-byte fixed header + 2 CRC bytes = 23 bytes.
-// (A zero-length payload is legal per spec; we require at least 23 bytes.)
 // Minimum frame text length (fixed header) before the CRC bytes.
 static constexpr std::string::size_type kAcarsHeaderLen = 13;
 
@@ -56,6 +54,42 @@ static uint16_t acars_crc_update(uint16_t crc, uint8_t b) {
     for (int i = 0; i < 8; ++i)
         crc = (crc & 1) ? static_cast<uint16_t>((crc >> 1) ^ 0x8408) : static_cast<uint16_t>(crc >> 1);
     return crc;
+}
+
+static void sanitize_ascii(std::string& s) {
+    for (char& c : s) {
+        const uint8_t u = static_cast<uint8_t>(c);
+        if (u < 0x20 || u == 0x7F)
+            c = ' ';
+    }
+}
+
+static char sanitize_field_char(char c) {
+    const uint8_t u = static_cast<uint8_t>(c);
+    if (u == 0x15)
+        return '!';  // NAK
+    return (u >= 0x20 && u < 0x7F) ? c : '-';
+}
+
+static const char* oooi_tag(const std::string& label) {
+    if (label.size() != 2 || label[0] != 'Q')
+        return "";
+    switch (label[1]) {
+        case 'A':
+        case 'P':
+            return "OUT";
+        case 'B':
+        case 'Q':
+            return "OFF";
+        case 'C':
+        case 'R':
+            return "ON";
+        case 'D':
+        case 'S':
+            return "IN";
+        default:
+            return "";
+    }
 }
 
 AcarsDecoded acars_decode(const std::string& raw, uint8_t crc0, uint8_t crc1) {
@@ -79,48 +113,54 @@ AcarsDecoded acars_decode(const std::string& raw, uint8_t crc0, uint8_t crc1) {
     for (auto& c : t)
         c = static_cast<char>(static_cast<uint8_t>(c) & 0x7f);
 
-    // Fixed header: mode[0], registration[1..7], ack[8], label[9..10],
-    // block id[11], block start[12]. The frame layout follows ARINC 618 /
-    // acarsdec: a downlink (block id '0'..'9') carries a 4-byte message
-    // number and 6-byte flight id before the text; an uplink does not.
     const size_t n = t.size();
+    result.mode = t[0];
+    result.ack = t[8];
     result.reg = t.substr(1, 7);
+    sanitize_ascii(result.reg);
     // The registration is right-justified in a 7-char field, padded with dots (and
-    // sometimes spaces) on the left; drop the padding on both ends. A tail number holds
-    // no internal dot or space, so trimming the ends cannot touch the registration itself.
+    // sometimes spaces) on the left; drop the padding on both ends.
     const size_t first = result.reg.find_first_not_of(". ");
     const size_t last = result.reg.find_last_not_of(". ");
     result.reg = (first == std::string::npos) ? std::string{} : result.reg.substr(first, last - first + 1);
-    result.label = t.substr(9, 2);
-    result.block_id = t[11];
 
-    const bool downlink = (t[11] >= '0' && t[11] <= '9');
+    result.label = t.substr(9, 2);
+    if (static_cast<uint8_t>(result.label[1]) == 0x7F)
+        result.label[1] = 'd';  // "_" + DEL: general response
+    sanitize_ascii(result.label);
+
+    result.block_id = t[11];
+    result.etb = (static_cast<uint8_t>(t[n - 1]) == 0x17);
+
+    const bool downlink = result.from_aircraft();
     const uint8_t block_start = static_cast<uint8_t>(t[12]);
     size_t k = 13;  // uplink text, or the message number of a downlink
 
-    // block_start 0x03 (STX absent) means an empty-text frame; nothing follows.
-    if (block_start != 0x03) {
+    // Validate block start: 0x02 (STX) carries a body, 0x03 (ETX) is empty-text.
+    if (block_start == 0x02) {
         if (downlink) {
-            if (n >= 17) result.msg_num = t.substr(13, 4);
-            if (n >= 23) result.flight_id = t.substr(17, 6);
+            if (n >= 17) {
+                result.msg_num = t.substr(13, 4);
+                sanitize_ascii(result.msg_num);
+            }
+            if (n >= 23) {
+                result.flight_id = t.substr(17, 6);
+                sanitize_ascii(result.flight_id);
+            }
             k = 23;  // downlink text begins after message number + flight id
         }
-        // Free text runs from k to the byte before the ETX/ETB terminator,
-        // which is always the last byte of the frame.
-        if (n > k + 1)
+        // Free text runs from k to the byte before the ETX/ETB terminator.
+        if (n > k + 1) {
             result.txt = t.substr(k, n - 1 - k);
+            sanitize_ascii(result.txt);
+        }
+    } else if (block_start != 0x03) {
+        if (downlink && n >= 17) {
+            result.msg_num = t.substr(13, 4);
+            sanitize_ascii(result.msg_num);
+        }
     }
     return result;
-}
-
-std::string acars_format(const AcarsDecoded& msg) {
-    return std::string("ACARS Decoded Result\nCRC: ") + (msg.crc_ok ? "OK" : "FAIL") +
-           "\nRegistration: " + msg.reg +
-           "\nLabel: " + msg.label +
-           "\nBlockID: " + msg.block_id +
-           "\nMsgNum: " + msg.msg_num +
-           "\nFlightID: " + msg.flight_id +
-           "\nMessage: " + msg.txt;
 }
 
 void ACARSLogger::log_str(std::string msg) {
@@ -139,12 +179,17 @@ std::string trim_pad(std::string s) {
 // The one-line header shown before a message, most important field first: CRC verdict,
 // direction, label and (downlink) message number.
 std::string message_head(const AcarsDecoded& d) {
-    std::string head = d.crc_ok ? "OK " : "BAD ";
+    std::string head = d.crc_ok ? (d.fec_repaired ? "FEC " : "OK ") : "BAD ";
     head += d.from_aircraft() ? "> " : "< ";
     head += d.label;
     const std::string num = trim_pad(d.msg_num);
     if (!num.empty())
         head += " " + num;
+    const char* oooi = oooi_tag(d.label);
+    if (oooi[0] != '\0') {
+        head += " ";
+        head += oooi;
+    }
     return head;
 }
 
@@ -327,7 +372,10 @@ ACARSAppView::ACARSAppView(NavigationView& nav)
 
     button_config.on_select = [this](Button&) {
         nav_.push<AcarsSettingsView>(acars_settings_);
-        nav_.set_on_pop([this]() { refresh_ui(); });
+        nav_.set_on_pop([this]() {
+            log_failed_ = false;
+            refresh_ui();
+        });
     };
 
     recent_view.on_select = [this](const AcarsRecent& entry) {
@@ -368,17 +416,28 @@ void ACARSAppView::focus() {
     field_frequency.focus();
 }
 
+bool ACARSAppView::ensure_logger() {
+    if (logger)
+        return true;
+    if (log_failed_)
+        return false;
+    auto candidate = std::make_unique<ACARSLogger>();
+    if (!candidate || candidate->append(logs_dir / u"ACARS.TXT")) {
+        log_failed_ = true;
+        return false;
+    }
+    logger = std::move(candidate);
+    return true;
+}
+
 // Apply the Config screen's choices: the font of the list and detail view, the status row.
 void ACARSAppView::refresh_ui() {
     const auto style = acars_settings_.small_font ? Theme::getInstance()->bg_darkest_small
                                                   : Theme::getInstance()->bg_darkest;
     recent_view.set_style(style);
     detail_view.set_style(style);
-    if (acars_settings_.enable_log && !logger) {
-        logger = std::make_unique<ACARSLogger>();
-        if (logger)
-            logger->append(logs_dir / u"ACARS.TXT");
-    }
+    if (acars_settings_.enable_log)
+        ensure_logger();
     update_status();
     set_dirty();
 }
@@ -425,12 +484,14 @@ void ACARSAppView::add_message(const AcarsDecoded& decoded) {
 }
 
 void ACARSAppView::on_packet(const ACARSPacketMessage* packet) {
-    // Only real frames (state 255) carry a decodable payload.
-    if (packet->state != 255)
+    // 255 = clean CRC, 254 = FEC-repaired on M4, 253 = unfixable real frame (stats/red display).
+    if (packet->state < 253)
         return;
 
     std::string raw{packet->message, packet->message + packet->msg_len};
     AcarsDecoded decoded = acars_decode(raw, packet->crc[0], packet->crc[1]);
+    if (packet->state == 254 && decoded.crc_ok)
+        decoded.fec_repaired = true;
 
     // Count every frame whose CRC was actually checked and failed, so the status row shows
     // reception quality even when no bad frame is attached to an aircraft below.
@@ -444,10 +505,6 @@ void ACARSAppView::on_packet(const ACARSPacketMessage* packet) {
     }
 
     if (decoded.crc_ok) {
-        // A clean frame builds the list and always gets a message entry, so the detail and
-        // message views are never empty for an aircraft that is in the list. Link-test and
-        // acknowledgement frames (label _@, Q0, ...) carry no text but still count; their
-        // header line alone (e.g. "OK > _@") is meaningful.
         packet_counter++;
         update_entry(decoded);
         add_message(decoded);
@@ -459,17 +516,24 @@ void ACARSAppView::on_packet(const ACARSPacketMessage* packet) {
 
     update_status();
 
-    if (acars_settings_.enable_log) {
-        if (!logger) {
-            logger = std::make_unique<ACARSLogger>();
-            if (logger)
-                logger->append(logs_dir / u"ACARS.TXT");
+    if (acars_settings_.enable_log && ensure_logger()) {
+        const char* status = decoded.crc_ok ? (decoded.fec_repaired ? "FEC" : "OK") : "BAD";
+        const char* dir = decoded.from_aircraft() ? "DL" : "UL";
+        const char* term = decoded.etb ? "ETB" : "ETX";
+        const char* oooi = oooi_tag(decoded.label);
+        std::string line = std::string(status) + " " + dir + " m=" + sanitize_field_char(decoded.mode) +
+                           " ack=" + sanitize_field_char(decoded.ack) +
+                           " blk=" + sanitize_field_char(decoded.block_id) + " " + term +
+                           " f=" + to_string_dec_uint(receiver_model.target_frequency()) +
+                           " " + decoded.reg + " " + trim_pad(decoded.flight_id) +
+                           " " + decoded.label;
+        if (oooi[0] != '\0') {
+            line += "(";
+            line += oooi;
+            line += ")";
         }
-        if (logger)
-            logger->log_str(to_string_datetime(rtc_time::now(), YMDHMS) + " " +
-                            (decoded.crc_ok ? "OK " : "BAD ") +
-                            decoded.reg + " " + trim_pad(decoded.flight_id) + " " +
-                            decoded.label + " " + trim_pad(decoded.msg_num) + " " + decoded.txt);
+        line += " " + trim_pad(decoded.msg_num) + " " + decoded.txt;
+        logger->log_str(line);
     }
 }
 

@@ -77,9 +77,10 @@ class ACARSProcessor : public BasebandProcessor {
     static constexpr float DC_ALPHA = 0.995f;         // tau ~5.2 ms @ 38.4 kHz
     static constexpr float PLL_KP = 0.25f;            // proportional phase nudge (rad)
     static constexpr float PLL_KI = 0.0012f;          // integral freq gain (rad/sample)
-    static constexpr float PLL_DF_MAX_HZ = 60.0f;     // carrier offset clamp
+    static constexpr float PLL_DF_MAX_HZ = 25.0f;     // carrier offset clamp
     static constexpr float TIMING_KT = 0.35f;         // Gardner timing gain
     static constexpr int MAXPERR = 3;                 // tolerated parity errors per frame
+    static constexpr uint8_t MIN_FRAME_LEN = 13;      // fixed ARINC 618 header before CRC
 
     struct BiquadState {
         float z1r = 0.0f;
@@ -105,6 +106,8 @@ class ACARSProcessor : public BasebandProcessor {
 
     // Half-cosine matched filter (two bits wide), built at construction.
     std::array<float, FLEN> mf_taps{};
+    float mf_energy_ = 1.0f;
+    float y_pwr_ = 0.0f;
 
     // DC blocker on the AM envelope.
     float dc_x1 = 0.0f;
@@ -130,16 +133,18 @@ class ACARSProcessor : public BasebandProcessor {
     int nbits = 8;
     Acarsstate curr_state = WSYN;
     int parity_errors = 0;
+    std::array<uint8_t, MAXPERR> parity_err_idx{};
     ACARSPacketMessage message{};
 
     void build_matched_filter();
     void update_nco_step();
-    std::complex<float> eval_matched_filter() const;
-    void consume_sample(float in);
+    std::complex<float> eval_matched_filter(float* out_mag = nullptr) const;
+    void consume_sample(float y);
     void put_bit(bool bit);
     void process_byte(uint8_t r);
     void reset_acars();
-    void push_frame();
+    uint8_t verify_and_fix_crc();
+    void push_frame(bool has_terminator);
 
     /* NB: Threads should be the last members in the class definition. */
     BasebandThread baseband_thread{

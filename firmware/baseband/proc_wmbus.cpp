@@ -78,8 +78,9 @@ void WMBusProcessor::execute(const buffer_c8_t& buffer) {
         fm_idx = (fm_idx + 1) & 3;
         int32_t fm_lpf = fm_sum / 4;
 
-        // 5. fast DC Tracker
-        fm_dc_avg = (fm_dc_avg * 63 + fm_lpf) / 64;
+        // 5. Slow DC Tracker (tau ~1024 us so NRZ runs are preserved)
+        fm_dc_acc += fm_lpf - (fm_dc_acc >> 10);
+        int32_t fm_dc_avg = fm_dc_acc >> 10;
         int32_t ac_val = fm_lpf - fm_dc_avg;
 
         uint32_t abs_ac = (ac_val < 0) ? -ac_val : ac_val;
@@ -88,20 +89,26 @@ void WMBusProcessor::execute(const buffer_c8_t& buffer) {
         // Slicer
         bool current_bit = (ac_val > 0);
 
-        // 6. PLL
+        // 6. PLL (exact 1 MHz phase modulus for 0 ppm on T/C/S modes)
+        constexpr int32_t phase_mod = 1000000;
         if (current_bit != last_bit) {
-            int32_t error = 500 - (int32_t)phase;
-            phase = ((int32_t)phase + error / 4) % 1000;
+            int32_t error = (phase_mod / 2) - static_cast<int32_t>(phase);
+            int32_t next_phase = static_cast<int32_t>(phase) + error / 4;
+            if (next_phase < 0)
+                next_phase += phase_mod;
+            else if (next_phase >= phase_mod)
+                next_phase -= phase_mod;
+            phase = static_cast<uint32_t>(next_phase);
             last_bit = current_bit;
         }
 
-        // T-Mode 100kcps @ 1MHz -> phase shift = 100
-        // S-Mode 65.536kcps @ 1MHz -> phase shift = 65
-        uint32_t phase_step = (op_mode == 2) ? 65 : 100;
+        // T/C-Mode 100,000 cps @ 1 MHz -> 100,000
+        // S-Mode    65,536 cps @ 1 MHz ->  65,536 (exact)
+        uint32_t phase_step = (op_mode == 2) ? 65536U : 100000U;
         phase += phase_step;
 
-        if (phase >= 1000) {
-            phase -= 1000;
+        if (phase >= static_cast<uint32_t>(phase_mod)) {
+            phase -= static_cast<uint32_t>(phase_mod);
             consume_chip(current_bit ? 1 : 0);
         }
     }
@@ -163,11 +170,11 @@ void WMBusProcessor::consume_chip(uint8_t bit) {
                 stat_syncs++;
             }
 
-        } else if (op_mode == 2) {  // S-MODE sync
+        } else if (op_mode == 2) {  // S-MODE sync (EN 13757-4: 0x07696, 18 chips)
             is_format_b = false;
             uint32_t sync_window = chip_reg & 0x3FFFF;
-            int err_norm = __builtin_popcount(sync_window ^ 0x00A6A6);
-            int err_inv = __builtin_popcount(sync_window ^ (~0x00A6A6 & 0x3FFFF));
+            int err_norm = __builtin_popcount(sync_window ^ 0x07696U);
+            int err_inv = __builtin_popcount(sync_window ^ (~0x07696U & 0x3FFFFU));
 
             if (err_norm <= 1 || err_inv <= 1) {
                 inverted_iq = (err_inv <= 1);
@@ -255,17 +262,12 @@ void WMBusProcessor::handle_byte(uint8_t byte) {
             return;
         }
 
-        // L byte + Payload + CRC (2 bájt)
-        physical_length = payload_length + 1 + 2;
-
         if (is_format_b) {
-            // Format B: 128 byte blocks
-            if (payload_length > 127) {
-                uint16_t rem = payload_length - 127;
-                physical_length += ((rem + 127) / 128) * 2;
-            }
+            // Format B: L-field already includes CRC bytes
+            physical_length = payload_length + 1;
         } else {
-            // Format A: The first block is 10 bytes, followed by 16 byte blocks
+            // Format A: L byte + Payload + CRC (2 bytes) + 2-byte CRC per 16-byte block
+            physical_length = payload_length + 1 + 2;
             if (payload_length > 9) {
                 uint16_t rem = payload_length - 9;
                 physical_length += ((rem + 15) / 16) * 2;

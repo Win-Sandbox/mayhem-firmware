@@ -343,18 +343,16 @@ ACARSAppView::ACARSAppView(NavigationView& nav)
                                      acars_settings_.small_font ? Theme::getInstance()->bg_darkest_small : Theme::getInstance()->bg_darkest);
     };
 
-    logger = std::make_unique<ACARSLogger>();
-    if (logger)
-        logger->append(logs_dir / u"ACARS.TXT");
-
     refresh_ui();
 
+    receiver_model.set_modulation(ReceiverModel::Mode::Capture);
     receiver_model.enable();
     audio::set_rate(audio::Rate::Hz_24000);
     audio::output::start();
 }
 
 ACARSAppView::~ACARSAppView() {
+    audio::output::stop();
     receiver_model.disable();
     baseband::shutdown();
 }
@@ -376,6 +374,11 @@ void ACARSAppView::refresh_ui() {
                                                   : Theme::getInstance()->bg_darkest;
     recent_view.set_style(style);
     detail_view.set_style(style);
+    if (acars_settings_.enable_log && !logger) {
+        logger = std::make_unique<ACARSLogger>();
+        if (logger)
+            logger->append(logs_dir / u"ACARS.TXT");
+    }
     update_status();
     set_dirty();
 }
@@ -456,11 +459,18 @@ void ACARSAppView::on_packet(const ACARSPacketMessage* packet) {
 
     update_status();
 
-    if (logger && acars_settings_.enable_log)
-        logger->log_str(to_string_datetime(rtc_time::now(), YMDHMS) + " " +
-                        (decoded.crc_ok ? "OK " : "BAD ") +
-                        decoded.reg + " " + trim_pad(decoded.flight_id) + " " +
-                        decoded.label + " " + trim_pad(decoded.msg_num) + " " + decoded.txt);
+    if (acars_settings_.enable_log) {
+        if (!logger) {
+            logger = std::make_unique<ACARSLogger>();
+            if (logger)
+                logger->append(logs_dir / u"ACARS.TXT");
+        }
+        if (logger)
+            logger->log_str(to_string_datetime(rtc_time::now(), YMDHMS) + " " +
+                            (decoded.crc_ok ? "OK " : "BAD ") +
+                            decoded.reg + " " + trim_pad(decoded.flight_id) + " " +
+                            decoded.label + " " + trim_pad(decoded.msg_num) + " " + decoded.txt);
+    }
 }
 
 }  // namespace ui::external_app::acars_rx

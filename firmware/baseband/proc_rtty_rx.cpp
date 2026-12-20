@@ -51,23 +51,29 @@ void RTTYRxProcessor::configure() {
     // Reset State
     val_max = -200000;
     val_min = 200000;
+    decay_timer = 0;
+    fm_val_smoothed = 0;
 
     uart_state = WAIT_START;
+    phase_counter = 0;
+    bit_counter = 0;
+    shift_reg = 0;
+    current_slicer_bit = 1;
 
     inverted_polarity = false;
+    polarity_timer = 0;
     // Default to standard 45.45 baud
     estimated_bit_width = 528;
     samples_per_bit = 528;
     pulse_measure_counter = 0;
+    last_bit_state = 0;
+    candidate_width = 0;
+    candidate_hits = 0;
+    squelch_closed_timer = 0;
+    is_squelched = true;
 
     configured = true;
 }
-
-// Variables for Fast-Lock Auto Baud
-uint32_t candidate_width = 0;
-uint8_t candidate_hits = 0;
-uint32_t squelch_closed_timer = 0;
-bool is_squelched = true;
 
 void RTTYRxProcessor::execute(const buffer_c8_t& buffer) {
     if (!configured) return;
@@ -84,12 +90,28 @@ void RTTYRxProcessor::execute(const buffer_c8_t& buffer) {
     for (size_t i = 0; i < audio.count; i++) {
         int16_t sample = audio.p[i];
 
-        // DECODER INPUT
+        // DECODER INPUT (clamp extreme FM discriminator click outliers)
         int32_t fm_val = (int32_t)sample * 32;
+        if (fm_val > 350000)
+            fm_val = 350000;
+        else if (fm_val < -350000)
+            fm_val = -350000;
 
-        // 1. ENVELOPE TRACKING (Floating)
-        if (fm_val > val_max) val_max = fm_val;
-        if (fm_val < val_min) val_min = fm_val;
+        // 1. ENVELOPE TRACKING (Floating, slew-limited against single-sample spikes)
+        if (val_max < val_min) {
+            val_max = fm_val;
+            val_min = fm_val;
+        } else {
+            constexpr int32_t max_track_step = 2048;
+            if (fm_val > val_max) {
+                const int32_t delta = fm_val - val_max;
+                val_max += (delta > max_track_step) ? max_track_step : delta;
+            }
+            if (fm_val < val_min) {
+                const int32_t delta = val_min - fm_val;
+                val_min -= (delta > max_track_step) ? max_track_step : delta;
+            }
+        }
 
         // 2. DECAY
         // Shrink the envelope spread (Max - Min) slowly.
@@ -193,8 +215,10 @@ void RTTYRxProcessor::process_demodulated_sample(int32_t sample) {
     else if (sample < -hysteresis)
         raw_bit = 0;
 
-    // Polarity Check
-    if (raw_bit == 0) {
+    current_slicer_bit = inverted_polarity ? !raw_bit : raw_bit;
+
+    // Polarity Check (inspect post-inversion bit to prevent oscillation)
+    if (current_slicer_bit == 0) {
         if (++polarity_timer > 7200) {
             inverted_polarity = !inverted_polarity;
             polarity_timer = 0;
@@ -205,8 +229,6 @@ void RTTYRxProcessor::process_demodulated_sample(int32_t sample) {
     } else {
         polarity_timer = 0;
     }
-
-    current_slicer_bit = inverted_polarity ? !raw_bit : raw_bit;
 
     // 3. Auto Baud
     if (baud_rate == 0) {

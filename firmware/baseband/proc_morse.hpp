@@ -92,6 +92,8 @@ class MorseProcessor : public BasebandProcessor {
 
     // --- Decoding variables (Goertzel) ---
     int32_t coeff_int{0};
+    float cached_goertzel_freq{0.0f};
+    float cached_goertzel_rate{0.0f};
     int32_t s_prev_i{0};
     int32_t s_prev2_i{0};
     uint32_t goertzel_count{0};

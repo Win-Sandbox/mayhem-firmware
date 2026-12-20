@@ -120,8 +120,9 @@ void NRFRxProcessor::execute(const buffer_c8_t& buffer) {
                 /* extract packet length, avoid excessive length packets */
                 if (packet_length == 0)
                     packet_length = (int)pcf >> 3;
-                if (packet_length > 32)
-                    packet_detected = false;
+                if (packet_length > 32) {
+                    continue;
+                }
 
                 /* extract data */
                 for (int t = 0; t < packet_length; t++) {
@@ -193,13 +194,9 @@ void NRFRxProcessor::execute(const buffer_c8_t& buffer) {
                     data_message.value = 'A';
                     shared_memory.application_queue.push(data_message);
 
-                    data_message.is_data = true;
-                    data_message.value = packet_addr_l;
-                    shared_memory.application_queue.push(data_message);
-
-                    for (int c = 0; c < 7; c++) {
+                    for (int t = 4; t >= 0; t--) {
                         data_message.is_data = true;
-                        data_message.value = packet_addr_l >> 8;
+                        data_message.value = static_cast<uint32_t>((packet_addr_l >> (t * 8)) & 0xFF);
                         shared_memory.application_queue.push(data_message);
                     }
                     /*data_message.is_data = true;

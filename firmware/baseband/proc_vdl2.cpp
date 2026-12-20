@@ -53,9 +53,10 @@ void VDL2Processor::execute(const buffer_c8_t& buffer) {
 void VDL2Processor::on_frame(void* context, const uint8_t* frame, size_t length) {
     auto& self = *static_cast<VDL2Processor*>(context);
     auto& m = self.frame_message;
-    m.length = length;
+    const size_t clamped_len = (length < VDL2FrameMessage::MAX_LENGTH) ? length : VDL2FrameMessage::MAX_LENGTH;
+    m.length = static_cast<uint16_t>(clamped_len);
     m.offset_hz = (int16_t)self.demod.last_offset_hz();
-    memcpy(m.data, frame, (length < VDL2FrameMessage::MAX_LENGTH) ? length : VDL2FrameMessage::MAX_LENGTH);
+    memcpy(m.data, frame, clamped_len);
     shared_memory.application_queue.push(m);
 }
 

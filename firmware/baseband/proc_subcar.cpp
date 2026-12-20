@@ -47,7 +47,7 @@ void SubCarProcessor::execute(const buffer_c8_t& buffer) {
         uint32_t mag = ((uint32_t)re * (uint32_t)re) + ((uint32_t)im * (uint32_t)im);
         mag = (mag >> 10);
         if (modulation == 0) {
-            int32_t const ook_low_delta = mag - low_estimate;
+            const int32_t ook_low_delta = static_cast<int32_t>(mag) - static_cast<int32_t>(low_estimate);
             bool meashl = currentHiLow;
             if (sig_state == STATE_IDLE) {
                 if (mag > (threshold + hysteresis)) {  // just become high
@@ -56,10 +56,12 @@ void SubCarProcessor::execute(const buffer_c8_t& buffer) {
                     numg = 0;
                 } else {
                     meashl = false;  // still low
-                    low_estimate += ook_low_delta / OOK_EST_LOW_RATIO;
-                    low_estimate += ((ook_low_delta > 0) ? 1 : -1);  // Hack to compensate for lack of fixed-point scaling
-                    // Calculate default OOK high level estimate
-                    high_estimate = 1.35 * low_estimate;  // Default is a ratio of low level
+                    int32_t next_low = static_cast<int32_t>(low_estimate) + (ook_low_delta / OOK_EST_LOW_RATIO) +
+                                       ((ook_low_delta > 0) ? 1 : ((ook_low_delta < 0) ? -1 : 0));
+                    if (next_low < 0) next_low = 0;
+                    low_estimate = static_cast<uint32_t>(next_low);
+                    // Calculate default OOK high level estimate (~1.35 * low_estimate)
+                    high_estimate = low_estimate + ((low_estimate * 90U + 128U) >> 8);
                     high_estimate = std::max(high_estimate, min_high_level);
                     high_estimate = std::min(high_estimate, (uint32_t)OOK_MAX_HIGH_LEVEL);
                 }
@@ -164,7 +166,7 @@ void SubCarProcessor::configure(const SubGhzFPRxConfigureMessage& message) {
     modulation = message.modulation;
     baseband_fs = message.sampling_rate;
     baseband_thread.set_sampling_rate(baseband_fs);
-    nsPerDecSamp = 1'000'000'000 / baseband_fs * 8;  // Scaled it due to less array buffer sampes due to /8 decimation.  250 nseg (4Mhz) * 8
+    nsPerDecSamp = (baseband_fs > 0) ? static_cast<uint32_t>((1'000'000'000ULL * 8ULL) / baseband_fs) : 0;  // Scaled due to /8 decimation. 250 ns (4 MHz) * 8
 
     decim_0.configure(taps_200k_wfm_decim_0.taps);
     decim_1.configure(taps_200k_wfm_decim_1.taps);

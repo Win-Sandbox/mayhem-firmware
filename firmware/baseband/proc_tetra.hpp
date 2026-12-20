@@ -55,8 +55,9 @@ class TetraProcessor : public BasebandProcessor {
 
     uint32_t pll_phase{0};
     int32_t pll_freq{0};
-    static constexpr int32_t pll_alpha = 150;
-    static constexpr int32_t pll_beta = 2;
+    static constexpr int32_t max_pll_freq = 400000000;
+    static constexpr float pll_alpha = 24000000.0f;  // proportional phase nudge
+    static constexpr float pll_beta = 3600000.0f;    // ~0.02/sym integral freq gain @ 48 kHz / 18 kBd
 
     uint64_t sync_register{0};
     std::array<uint8_t, 128> bit_history_buffer{};

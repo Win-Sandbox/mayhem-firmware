@@ -32,7 +32,7 @@ class WMBusProcessor : public BasebandProcessor {
     int32_t fm_hist[4]{0};
     uint8_t fm_idx{0};
 
-    int32_t fm_dc_avg{0};
+    int32_t fm_dc_acc{0};
     uint32_t phase{0};
     bool last_bit{false};
 
@@ -52,7 +52,7 @@ class WMBusProcessor : public BasebandProcessor {
     uint16_t payload_length{0};
     uint16_t physical_length{0};
     uint16_t payload_idx{0};
-    uint8_t payload_buffer[500];
+    uint8_t payload_buffer[500]{};
 
     uint32_t telemetry_counter{0};
     uint32_t peak_fm_val{0};

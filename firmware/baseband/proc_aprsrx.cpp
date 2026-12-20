@@ -238,8 +238,21 @@ void APRSRxProcessor::configure(const APRSRxConfigureMessage& message) {
     phase_inc = (0x10000 * message.baudrate) / audio_fs;
     phase = 0;
 
-    // Delay line
+    // Reset demodulator and HDLC state
+    delay_line.fill(0);
     delay_line_index = 0;
+    sample_mixed = 0;
+    prev_mixed = 0;
+    sample_filtered = 0;
+    prev_filtered = 0;
+    sample_bits = 0;
+    word_bits = 0;
+    bit_counter = 0;
+    last_bit = 0;
+    ones_count = 0;
+    current_byte = 0;
+    byte_index = 0;
+    packet_buffer_size = 0;
 
     state = WAIT_FLAG;
 

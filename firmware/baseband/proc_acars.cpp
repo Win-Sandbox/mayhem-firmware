@@ -37,8 +37,25 @@
 #define ETB 0x97
 #define DLE 0x7f
 
-static constexpr float kThreePiHalf = 4.71238898038f;  // 3*pi/2
+static constexpr float kThreePiHalf = 4.71238898038f;     // 3*pi/2
+static constexpr float kThreePiQuarter = 2.35619449019f;  // 3*pi/4
 static constexpr float kTwoPi = 6.28318530718f;
+static constexpr float kInvSqrt2 = 0.70710678118f;
+static constexpr float kInv32768 = 1.0f / 32768.0f;
+
+struct BiquadCoeffs {
+    float b0;
+    float b1;
+    float b2;
+    float a1;
+    float a2;
+};
+
+// 4th-order Butterworth LPF at fs = 38.4 kHz, fc = 4.5 kHz (two cascaded 2nd-order sections).
+static constexpr std::array<BiquadCoeffs, 2> kChannelLpfCoeffs{{
+    {0.07993167f, 0.15986334f, 0.07993167f, -0.91450633f, 0.23423300f},
+    {0.10304296f, 0.20608593f, 0.10304296f, -1.17892502f, 0.59109688f},
+}};
 
 ACARSProcessor::ACARSProcessor() {
     audio::dma::init_audio_out();
@@ -48,6 +65,7 @@ ACARSProcessor::ACARSProcessor() {
     audio_output.configure(false);
 
     base_s = kTwoPi * CARRIER_HZ / INTRATE;
+    df_max = kTwoPi * PLL_DF_MAX_HZ / INTRATE;
     build_matched_filter();
     update_nco_step();
     reset_acars();
@@ -83,17 +101,62 @@ void ACARSProcessor::execute(const buffer_c8_t& buffer) {
     /* 38.4 kHz, 32 samples */
     feed_channel_stats(decimator_out);
 
-    auto audio = demod.execute(decimator_out, audio_buffer);
-    audio_output.write(audio);
+    // Narrow +/-4.5 kHz complex Butterworth channel LPF before AM envelope detection
+    // (replaces AM::execute to reject out-of-band noise and avoid int16 re-quantization).
+    const size_t n = (decimator_out.count < audio.size()) ? decimator_out.count : audio.size();
+    size_t out_n = 0;
+    for (size_t i = 0; i < n; i++) {
+        float re = static_cast<float>(decimator_out.p[i].real());
+        float im = static_cast<float>(decimator_out.p[i].imag());
+        for (size_t s = 0; s < kChannelLpfCoeffs.size(); s++) {
+            const auto& c = kChannelLpfCoeffs[s];
+            auto& st = lpf_state[s];
+            const float yr = c.b0 * re + st.z1r;
+            st.z1r = c.b1 * re - c.a1 * yr + st.z2r;
+            st.z2r = c.b2 * re - c.a2 * yr;
+            re = yr;
 
-    for (size_t i = 0; i < audio.count; i++) {
-        consume_sample(audio.p[i]);
+            const float yi = c.b0 * im + st.z1i;
+            st.z1i = c.b1 * im - c.a1 * yi + st.z2i;
+            st.z2i = c.b2 * im - c.a2 * yi;
+            im = yi;
+        }
+
+        const float env = __builtin_sqrtf(re * re + im * im) * kInv32768;
+        audio[i] = env;
+
+        // Resample 38.4 kHz -> 24.0 kHz (exact 8:5 linear interpolation: 32 -> 20 samples).
+        if (resample_phase <= 0 && out_n < audio_24k.size()) {
+            const float t = static_cast<float>(5 + resample_phase) * 0.2f;
+            audio_24k[out_n++] = prev_audio + (env - prev_audio) * t;
+            resample_phase += 8;
+        }
+        resample_phase -= 5;
+        prev_audio = env;
+    }
+
+    audio_output.write(buffer_f32_t{audio_24k.data(), out_n, 24000});
+
+    for (size_t i = 0; i < n; i++) {
+        consume_sample(audio[i]);
     }
 }
 
+std::complex<float> ACARSProcessor::eval_matched_filter() const {
+    std::complex<float> v{0.0f, 0.0f};
+    for (int j = 0; j < FLEN; j++) {
+        const float tap = mf_taps[j];
+        if (tap > 0.0f) {
+            v += tap * inb[(inb_idx + j) % FLEN];
+        }
+    }
+    const float lvl = std::abs(v) + 1e-8f;
+    return v / lvl;
+}
+
 void ACARSProcessor::consume_sample(float in) {
-    // DC blocker on the AM envelope.
-    const float y = in - dc_x1 + 0.9995f * dc_y1;
+    // DC blocker on the AM envelope (tau ~5.2 ms @ 38.4 kHz).
+    const float y = in - dc_x1 + DC_ALPHA * dc_y1;
     dc_x1 = in;
     dc_y1 = y;
 
@@ -107,19 +170,28 @@ void ACARSProcessor::consume_sample(float in) {
     inb[inb_idx] = y * nco;
     inb_idx = (inb_idx + 1) % FLEN;
 
-    const float s_eff = base_s + MskDf;
-    MskClk += s_eff;
+    // Symbol clock decoupled from carrier frequency tracking.
+    MskClk += base_s;
 
-    if (MskClk >= kThreePiHalf - s_eff * 0.5f) {
-        // Matched filter over one bit of history.
-        std::complex<float> v{0.0f, 0.0f};
-        for (int j = 0; j < FLEN; j++) {
-            v += mf_taps[j] * inb[(inb_idx + j) % FLEN];
+    // Mid-bit matched-filter sample for Gardner timing error detector.
+    if (!mid_done && MskClk >= kThreePiQuarter - base_s * 0.5f) {
+        mid_done = true;
+        const std::complex<float> m = eval_matched_filter();
+        const int s_next = (MskS + 1) & 3;
+        if (s_next == 0) {
+            mid_r = (m.real() - m.imag()) * kInvSqrt2;
+        } else if (s_next == 1) {
+            mid_r = (m.real() + m.imag()) * kInvSqrt2;
+        } else if (s_next == 2) {
+            mid_r = (-m.real() + m.imag()) * kInvSqrt2;
+        } else {
+            mid_r = (-m.real() - m.imag()) * kInvSqrt2;
         }
+    }
 
-        const float lvl = std::abs(v);
-        v /= (lvl + 1e-8f);
-        MskLvlSum += lvl * lvl * 0.25f;
+    if (MskClk >= kThreePiHalf - base_s * 0.5f) {
+        mid_done = false;
+        const std::complex<float> v = eval_matched_filter();
 
         // Phase-differential bit decision (acarsdec msk.c).
         MskS++;
@@ -134,11 +206,33 @@ void ACARSProcessor::consume_sample(float in) {
         const float bitval = (MskS & 2) ? -vo : vo;
         put_bit(bitval > 0.0f);
 
-        // Carrier PLL.
-        MskDf = PLLC * MskDf + (1.0f - PLLC) * PLLG * dphi;
+        // Gardner timing error (active on bit transitions).
+        const float t_err = mid_r * (bitval - prev_bitval);
+        prev_bitval = bitval;
+
+        if (dphi > 1.0f)
+            dphi = 1.0f;
+        else if (dphi < -1.0f)
+            dphi = -1.0f;
+
+        // 2nd-order PI carrier PLL: proportional phase nudge + clamped frequency integrator.
+        const float p_rad = PLL_KP * dphi;
+        nco *= std::complex<float>(std::cos(p_rad), -std::sin(p_rad));
+
+        MskDf += PLL_KI * dphi;
+        if (MskDf > df_max)
+            MskDf = df_max;
+        else if (MskDf < -df_max)
+            MskDf = -df_max;
         update_nco_step();
 
-        MskClk -= kThreePiHalf;
+        // Adjust symbol clock phase (clamped to +/- half sample).
+        float t_adj = TIMING_KT * t_err;
+        if (t_adj > base_s * 0.5f)
+            t_adj = base_s * 0.5f;
+        else if (t_adj < -base_s * 0.5f)
+            t_adj = -base_s * 0.5f;
+        MskClk += t_adj - kThreePiHalf;
     }
 }
 
@@ -153,6 +247,7 @@ void ACARSProcessor::reset_acars() {
     curr_state = WSYN;
     nbits = 1;
     MskDf = 0.0f;
+    update_nco_step();
     message.msg_len = 0;
     parity_errors = 0;
 }
@@ -170,6 +265,7 @@ void ACARSProcessor::process_byte(uint8_t r) {
                 nbits = 8;
             } else if (r == (uint8_t)~SYN) {
                 MskS ^= 2;  // inverted signal, flip polarity
+                prev_bitval = -prev_bitval;
                 curr_state = SYN2;
                 nbits = 8;
             } else {
@@ -179,10 +275,6 @@ void ACARSProcessor::process_byte(uint8_t r) {
 
         case SYN2:
             if (r == SYN) {
-                curr_state = SOH1;
-                nbits = 8;
-            } else if (r == (uint8_t)~SYN) {
-                MskS ^= 2;
                 curr_state = SOH1;
                 nbits = 8;
             } else {
@@ -196,6 +288,8 @@ void ACARSProcessor::process_byte(uint8_t r) {
                 message.msg_len = 0;
                 parity_errors = 0;
                 nbits = 8;
+            } else if (r == SYN) {
+                nbits = 8;  // tolerate 3+ SYN bytes
             } else {
                 reset_acars();
             }
@@ -203,10 +297,14 @@ void ACARSProcessor::process_byte(uint8_t r) {
 
         case TXT:
             nbits = 8;
+            if (message.msg_len >= sizeof(message.message)) {
+                reset_acars();
+                break;
+            }
             message.message[message.msg_len++] = r;
             if (!ParityCheck::parity_check(r)) {
                 parity_errors++;
-                if (parity_errors > MAXPERR + 1) {
+                if (parity_errors > MAXPERR) {
                     reset_acars();
                     break;
                 }

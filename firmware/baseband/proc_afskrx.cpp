@@ -171,10 +171,18 @@ void AFSKRxProcessor::configure(const AFSKRxConfigureMessage& message) {
     trigger_word = message.trigger_word;
     word_length = message.word_length;
     trigger_value = message.trigger_value;
-    word_mask = (1 << word_length) - 1;
+    word_mask = (word_length >= 32) ? 0xFFFFFFFFU : ((1U << word_length) - 1U);
 
-    // Delay line
+    // Reset demodulator and framing state
+    delay_line.fill(0);
     delay_line_index = 0;
+    sample_mixed = 0;
+    prev_mixed = 0;
+    sample_filtered = 0;
+    prev_filtered = 0;
+    sample_bits = 0;
+    word_bits = 0;
+    bit_counter = 0;
 
     triggered = false;
     state = WAIT_START;

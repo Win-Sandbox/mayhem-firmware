@@ -87,6 +87,12 @@ class RTTYRxProcessor : public BasebandProcessor {
     uint32_t pulse_measure_counter = 0;
     uint8_t last_bit_state = 0;
     uint32_t estimated_bit_width = 528;  // ~45 baud @ 24k
+    uint32_t candidate_width = 0;
+    uint8_t candidate_hits = 0;
+
+    // Squelch State
+    uint32_t squelch_closed_timer = 0;
+    bool is_squelched = true;
 
     // UART State
     enum UartState {

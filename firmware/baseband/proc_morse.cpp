@@ -79,6 +79,8 @@ void MorseProcessor::configure(uint8_t mode, bool sidetone_enabled_, uint16_t si
     dc_average = 0.0f;
 
     current_freq = 700.0f;
+    cached_goertzel_freq = 0.0f;
+    cached_goertzel_rate = 0.0f;
     update_goertzel_coeff(current_freq);
 
     // Sidetone: phase step per audio sample at the mode's audio rate.
@@ -111,12 +113,15 @@ void MorseProcessor::update_goertzel_coeff(float freq) {
     if (freq < 300.0f) freq = 300.0f;
     if (freq > 2300.0f) freq = 2300.0f;
 
-    float sample_rate = (modulation == ModulationMode::FM) ? 24000.0f : 12000.0f;
-    float omega = 2.0f * M_PI * freq / sample_rate;
-    float omega_sq = omega * omega;
-    float cos_approx = 1.0f - (omega_sq * 0.5f);
+    const float sample_rate = (modulation == ModulationMode::FM) ? 24000.0f : 12000.0f;
+    if (freq == cached_goertzel_freq && sample_rate == cached_goertzel_rate)
+        return;
+
+    cached_goertzel_freq = freq;
+    cached_goertzel_rate = sample_rate;
+    const float omega = 2.0f * static_cast<float>(M_PI) * freq / sample_rate;
     // 16384 is the scaling factor for the Goertzel integer math
-    coeff_int = (int32_t)(2.0f * cos_approx * 16384.0f);
+    coeff_int = static_cast<int32_t>(2.0f * std::cos(omega) * 16384.0f);
 }
 
 void MorseProcessor::measure_frequency(int32_t sample) {
@@ -200,8 +205,9 @@ void MorseProcessor::process_decoding(int32_t sample) {
     s_prev_i = (int32_t)s;
     goertzel_count++;
 
-    // 2. Evaluation every 60 samples
-    if (goertzel_count >= 60) {
+    // 2. Evaluation every 5 ms (60 samples @ 12 kHz, 120 samples @ 24 kHz)
+    const uint32_t goertzel_window = (modulation == ModulationMode::FM) ? 120U : 60U;
+    if (goertzel_count >= goertzel_window) {
         if (startup_delay > 0) {
             startup_delay--;
             // Fast learning phase
@@ -225,7 +231,7 @@ void MorseProcessor::process_decoding(int32_t sample) {
 
             // Tone Detection
             bool is_tone = squelch_is_open && (power > current_pwr_threshold) && (power > 150000);
-            int32_t time_base = 250;
+            const int32_t time_base = (modulation == ModulationMode::FM) ? 125 : 250;
             // State Change Logic
             if (is_tone != was_signaling) {
                 int32_t duration_us = (int32_t)((int64_t)duration_samples * time_base / 3);
@@ -240,8 +246,9 @@ void MorseProcessor::process_decoding(int32_t sample) {
                 duration_samples = 0;
             }
 
-            // Timeout Logic
-            if (!was_signaling && duration_samples > 28800) {
+            // Timeout Logic (~2.4 s)
+            const uint32_t timeout_samples = (modulation == ModulationMode::FM) ? 57600U : 28800U;
+            if (!was_signaling && duration_samples > timeout_samples) {
                 int32_t duration_us = (int32_t)((int64_t)duration_samples * time_base / 3);
                 message.state_durations[0] = -duration_us;
                 message.state_cnt = 1;
@@ -250,7 +257,7 @@ void MorseProcessor::process_decoding(int32_t sample) {
             }
         }
 
-        duration_samples += 60;
+        duration_samples += goertzel_window;
         s_prev_i = 0;
         s_prev2_i = 0;
         goertzel_count = 0;
@@ -304,14 +311,14 @@ void MorseProcessor::execute(const buffer_c8_t& buffer) {
         }
 
         // DC BLOCKING
+        float decoder_audio = decode_audio;
         if (modulation != ModulationMode::FM) {
             dc_average = (dc_average * 0.95f) + (decode_audio * 0.05f);
-            measure_frequency((int32_t)((decode_audio - dc_average) * 32768.0f));
-        } else {
-            measure_frequency((int32_t)(raw_audio * 32768.0f));
+            decoder_audio = decode_audio - dc_average;
         }
-
-        process_decoding((int32_t)(decode_audio * 32768.0f));
+        const int32_t decoder_sample = static_cast<int32_t>(decoder_audio * 32768.0f);
+        measure_frequency(decoder_sample);
+        process_decoding(decoder_sample);
 
         if (modulation == ModulationMode::FM && !squelch_is_open) {
             audio_buf.p[i] = 0.0f;  // mute nfm on squelch
@@ -341,7 +348,9 @@ void MorseProcessor::on_message(const Message* const p) {
         case Message::ID::NBFMConfigure: {
             auto nbfm_msg = *reinterpret_cast<const NBFMConfigureMessage*>(p);
             user_squelch_level = nbfm_msg.squelch_level;
-            audio_output.configure(iir_config_passthrough, iir_config_passthrough, (float)user_squelch_level / 100.0f);
+            if (modulation == ModulationMode::FM) {
+                audio_output.configure(iir_config_passthrough, iir_config_passthrough, (float)user_squelch_level / 100.0f);
+            }
             break;
         }
 

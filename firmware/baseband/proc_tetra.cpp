@@ -4,6 +4,7 @@
 #include "event_m4.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 TetraProcessor::TetraProcessor() {
     decim_0.configure(taps_25k0_tetra_decim_0.taps);
@@ -24,12 +25,15 @@ void TetraProcessor::execute(const buffer_c8_t& buffer) {
     for (size_t i = 0; i < channel_out.count; i++) {
         complex16_t sample = channel_out.p[i];
 
-        // Carrier PLL Rotation
-        uint8_t phase_idx = (pll_phase >> 24) & 0xFF;
-        uint8_t cos_idx = (phase_idx + 64) & 0xFF;
-        int16_t rotated_real = (sample.real() * sine_table_i8[cos_idx] - sample.imag() * sine_table_i8[phase_idx]) >> 7;
-        int16_t rotated_imag = (sample.real() * sine_table_i8[phase_idx] + sample.imag() * sine_table_i8[cos_idx]) >> 7;
-        complex16_t rotated_sample = {rotated_real, rotated_imag};
+        // Carrier PLL Rotation (advance frequency accumulator per 48 kHz sample)
+        pll_phase += static_cast<uint32_t>(pll_freq);
+        const uint8_t phase_idx = (pll_phase >> 24) & 0xFF;
+        const uint8_t cos_idx = (phase_idx + 64) & 0xFF;
+        const int32_t rot_re = (static_cast<int32_t>(sample.real()) * sine_table_i8[cos_idx] - static_cast<int32_t>(sample.imag()) * sine_table_i8[phase_idx]) >> 7;
+        const int32_t rot_im = (static_cast<int32_t>(sample.real()) * sine_table_i8[phase_idx] + static_cast<int32_t>(sample.imag()) * sine_table_i8[cos_idx]) >> 7;
+        const complex16_t rotated_sample = {
+            static_cast<int16_t>(__SSAT(rot_re, 16)),
+            static_cast<int16_t>(__SSAT(rot_im, 16))};
 
         uint32_t old_phase = symbol_phase;
         symbol_phase += symbol_phase_inc;
@@ -44,17 +48,28 @@ void TetraProcessor::execute(const buffer_c8_t& buffer) {
             prev_prompt = prompt_sample;
             prompt_sample = rotated_sample;
 
-            // Gardner Timing Error Detector
-            int32_t err_i = (mid_sample.real() * (prompt_sample.real() - prev_prompt.real()));
-            int32_t err_q = (mid_sample.imag() * (prompt_sample.imag() - prev_prompt.imag()));
-            int32_t timing_error = err_i + err_q;
-
-            const int64_t delta = (timing_error >> 16);
-            int64_t inc = static_cast<int64_t>(symbol_phase_inc) + delta;
-            // CLAMPING: Prevent the NCO from drifting into the noise!
-            if (inc < 1600000000) inc = 1600000000;
-            if (inc > 1620000000) inc = 1620000000;
-            symbol_phase_inc = static_cast<uint32_t>(inc);
+            // Normalized Gardner Timing Error Detector (proportional + integral)
+            const float pmr = static_cast<float>(prompt_sample.real());
+            const float pmi = static_cast<float>(prompt_sample.imag());
+            const float ppr = static_cast<float>(prev_prompt.real());
+            const float ppi = static_cast<float>(prev_prompt.imag());
+            const float mr = static_cast<float>(mid_sample.real());
+            const float mi = static_cast<float>(mid_sample.imag());
+            const float power = pmr * pmr + pmi * pmi + ppr * ppr + ppi * ppi;
+            if (power > 1.0f) {
+                const float norm_err = (mr * (pmr - ppr) + mi * (pmi - ppi)) / power;
+                const int64_t next_phase = static_cast<int64_t>(symbol_phase) + static_cast<int64_t>(norm_err * 20000000.0f);
+                if (next_phase >= 0 && next_phase < 0x100000000LL) {
+                    symbol_phase = static_cast<uint32_t>(next_phase);
+                } else if (next_phase < 0) {
+                    symbol_phase = 0;
+                }
+                int64_t inc = static_cast<int64_t>(symbol_phase_inc) + static_cast<int64_t>(norm_err * 400000.0f);
+                // Clamp around nominal 18 kBd (1,610,612,736 +/- ~0.3%)
+                if (inc < 1605000000LL) inc = 1605000000LL;
+                if (inc > 1616000000LL) inc = 1616000000LL;
+                symbol_phase_inc = static_cast<uint32_t>(inc);
+            }
 
             process_symbol(prompt_sample);
         }
@@ -62,37 +77,47 @@ void TetraProcessor::execute(const buffer_c8_t& buffer) {
 }
 
 void TetraProcessor::process_symbol(const complex16_t& current_sample) {
-    // Differential phase demodulation
-    int32_t dot_i = (current_sample.real() * delay_sample.real()) + (current_sample.imag() * delay_sample.imag());
-    int32_t dot_q = (current_sample.imag() * delay_sample.real()) - (current_sample.real() * delay_sample.imag());
+    // Differential phase demodulation (float to avoid int32 overflow)
+    const float ci = static_cast<float>(current_sample.real());
+    const float cq = static_cast<float>(current_sample.imag());
+    const float di = static_cast<float>(delay_sample.real());
+    const float dq = static_cast<float>(delay_sample.imag());
     delay_sample = current_sample;
 
-    // Phase error for Carrier PLL
-    int32_t phase_err = 0;
-    if (dot_i > 0 && dot_q > 0)
-        phase_err = dot_q - dot_i;
-    else if (dot_i < 0 && dot_q > 0)
-        phase_err = dot_q + dot_i;
-    else if (dot_i < 0 && dot_q < 0)
-        phase_err = -dot_q + dot_i;
-    else
-        phase_err = -dot_q - dot_i;
+    const float dot_i = (ci * di) + (cq * dq);
+    const float dot_q = (cq * di) - (ci * dq);
+    const float mag = std::sqrt(dot_i * dot_i + dot_q * dot_q);
 
-    pll_freq += (phase_err * pll_beta) >> 8;
+    if (mag > 1e-3f) {
+        const float ni = dot_i / mag;
+        const float nq = dot_q / mag;
+        // Normalized phase error relative to ideal pi/4-DQPSK angles (+sqrt(2)*sin(e) in all quadrants)
+        float phase_err = 0.0f;
+        if (ni >= 0.0f && nq >= 0.0f)
+            phase_err = nq - ni;
+        else if (ni < 0.0f && nq >= 0.0f)
+            phase_err = -(nq + ni);
+        else if (ni < 0.0f && nq < 0.0f)
+            phase_err = ni - nq;
+        else
+            phase_err = ni + nq;
 
-    // CLAMPING: Prevent frequency tracking from flying away
-    if (pll_freq > 400000000) pll_freq = 400000000;
-    if (pll_freq < -400000000) pll_freq = -400000000;
+        // Negative feedback: positive phase_err reduces rotator frequency/phase
+        int64_t next_freq = static_cast<int64_t>(pll_freq) - static_cast<int64_t>(phase_err * pll_beta);
+        if (next_freq > max_pll_freq) next_freq = max_pll_freq;
+        if (next_freq < -max_pll_freq) next_freq = -max_pll_freq;
+        pll_freq = static_cast<int32_t>(next_freq);
 
-    pll_phase += ((phase_err * pll_alpha) >> 8) + pll_freq;
+        pll_phase -= static_cast<uint32_t>(static_cast<int32_t>(phase_err * pll_alpha));
+    }
 
     // ETSI EN 300 392-2 pi/4 DQPSK bit mapping
     uint8_t dibit = 0;
-    if (dot_i > 0 && dot_q > 0)
+    if (dot_i > 0.0f && dot_q > 0.0f)
         dibit = 0b00;
-    else if (dot_i < 0 && dot_q > 0)
+    else if (dot_i < 0.0f && dot_q > 0.0f)
         dibit = 0b01;
-    else if (dot_i < 0 && dot_q < 0)
+    else if (dot_i < 0.0f && dot_q < 0.0f)
         dibit = 0b11;
     else
         dibit = 0b10;

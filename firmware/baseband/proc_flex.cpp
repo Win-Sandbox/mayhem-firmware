@@ -95,21 +95,21 @@ void EccContainer::setup_ecc() {
 
     for (n = 0; n <= 20; n++) {
         for (i = 0; i < 10; i++) {
-            k = ecs[n] ^ (1 << i);
+            k = ecs[n] ^ (1U << i);
             j = n + (0x1f << 5);
             bch[k] = j + 0x2000;
         }
     }
 
     for (n = 0; n < 10; n++) {
-        k = 1 << n;
+        k = 1U << n;
         bch[k] = 0x3ff + 0x1000;
     }
 
     for (n = 0; n < 10; n++) {
         for (i = 0; i < 10; i++) {
             if (i != n) {
-                k = (1 << n) ^ (1 << i);
+                k = (1U << n) ^ (1U << i);
                 bch[k] = 0x3ff + 0x2000;
             }
         }
@@ -124,7 +124,7 @@ int EccContainer::error_correct(uint32_t& val) {
 
     ecc = 0;
     for (i = 31; i >= 11; --i) {
-        if (val & (1 << i)) {
+        if (val & (1U << i)) {
             ecc = ecc ^ ecs[31 - i];
             pari = pari ^ 0x01;
         }
@@ -133,7 +133,7 @@ int EccContainer::error_correct(uint32_t& val) {
     acc = 0;
     for (i = 10; i >= 1; --i) {
         acc = acc << 1;
-        if (val & (1 << i)) {
+        if (val & (1U << i)) {
             acc = acc ^ 0x01;
         }
     }
@@ -148,12 +148,12 @@ int EccContainer::error_correct(uint32_t& val) {
             b2 = b2 & 0x1f;
 
             if (b2 != 0x1f) {
-                val ^= 0x01 << (31 - b2);
+                val ^= 1U << (31 - b2);
                 ecc = ecc ^ ecs[b2];
             }
 
             if (b1 != 0x1f) {
-                val ^= 0x01 << (31 - b1);
+                val ^= 1U << (31 - b1);
                 ecc = ecc ^ ecs[b1];
             }
 
@@ -192,7 +192,7 @@ uint32_t bit_reverse_32(uint32_t x) {
 }  // namespace
 
 void FlexProcessor::send_debug(const char* text, uint32_t v1, uint32_t v2) {
-    if (shared_memory.application_queue.is_empty()) return;
+    if (!shared_memory.application_queue.is_empty()) return;
     FlexDebugMessage message(v1, v2, text);
     shared_memory.application_queue.push(message);
 }

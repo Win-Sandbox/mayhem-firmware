@@ -189,12 +189,12 @@ ADSBSquawkView::ADSBSquawkView(
                   &field_squawk});
 }
 
-void ADSBSquawkView::collect_frames(const uint32_t /*ICAO_address*/, std::vector<ADSBFrame>& frame_list) {
+void ADSBSquawkView::collect_frames(const uint32_t ICAO_address, std::vector<ADSBFrame>& frame_list) {
     if (!enabled) return;
 
     ADSBFrame temp_frame;
 
-    encode_frame_squawk(temp_frame, field_squawk.to_integer());
+    encode_frame_squawk(temp_frame, ICAO_address, static_cast<uint16_t>(field_squawk.to_integer()));
 
     frame_list.emplace_back(temp_frame);
 }
@@ -220,9 +220,12 @@ msg_t ADSBTXThread::static_fn(void* arg) {
 }
 
 void ADSBTXThread::run() {
+    if (frames_.empty())
+        return;
+
     uint8_t* bin_ptr = shared_memory.bb_data.data;
     uint8_t* raw_ptr;
-    uint32_t frame_index = 0;  //, plane_index = 0;
+    uint32_t frame_index = 0;
     // uint32_t regen = 0;
     // float offs = 0;
 
@@ -274,6 +277,7 @@ void ADSBTxView::focus() {
 }
 
 ADSBTxView::~ADSBTxView() {
+    tx_thread.reset();
     transmitter_model.disable();
     baseband::shutdown();
 }
@@ -297,7 +301,11 @@ void ADSBTxView::generate_frames() {
 }
 
 void ADSBTxView::start_tx() {
+    tx_thread.reset();
     generate_frames();
+
+    if (frames.empty())
+        return;
 
     /* Already tested , with SDR Angel + another Hackrf RX  and dump1090 + SDR RLT. Final conclusion is TX LPF 6 Mhz is
      * the best settings to fulfill ADSB transponder spectrum mask requirements (<=-20 dB's at +-7Mhz , <=-40 dB's at +-23Mhz )
@@ -334,11 +342,13 @@ ADSBTxView::ADSBTxView(
 
     tx_view.on_start = [this]() {
         start_tx();
-        tx_view.set_transmitting(true);
+        if (tx_thread)
+            tx_view.set_transmitting(true);
     };
 
     tx_view.on_stop = [this]() {
         tx_view.set_transmitting(false);
+        tx_thread.reset();
         transmitter_model.disable();
     };
 }

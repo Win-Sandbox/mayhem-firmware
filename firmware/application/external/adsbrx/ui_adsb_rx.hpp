@@ -54,7 +54,9 @@ namespace ui::external_app::adsbrx {
 #define AIRBORNE_POS_GPS_L 20  // airborne position (lowest type id)
 #define AIRBORNE_POS_GPS_H 22  // airborne position (highest type id)
 
-#define AIRBORNE_OP_STATUS 31  // Aircraft operation status
+#define AIRBORNE_EMERGENCY 28     // Aircraft status / emergency
+#define AIRBORNE_TARGET_STATE 29  // Target state and status
+#define AIRBORNE_OP_STATUS 31     // Aircraft operation status
 
 #define RESERVED_L 23  // reserved for other uses
 #define RESERVED_H 31  // reserved for other uses
@@ -64,7 +66,7 @@ namespace ui::external_app::adsbrx {
 #define VEL_AIR_SUBSONIC 3
 #define VEL_AIR_SUPERSONIC 4
 
-#define O_E_FRAME_TIMEOUT 20         // timeout between odd and even frames
+#define O_E_FRAME_TIMEOUT 10         // timeout between odd and even frames (seconds)
 #define MARKER_UPDATE_SECONDS_OSM 8  // "other" map marker redraw interval for osm
 #define MARKER_UPDATE_SECONDS_BIN 5  // "other" map marker redraw interval for bin map
 
@@ -106,6 +108,16 @@ struct AircraftRecentEntry {
     std::string info_string{};
 
     uint8_t sil{0};  // Surveillance integrity level
+    uint8_t gva{0};
+    uint8_t nacp{0};
+    uint8_t op_version{0};
+    uint8_t emergency_status{0};
+    bool sqwk_valid{false};
+    bool pos_is_surface{false};
+    bool selected_alt_valid{false};
+    int32_t selected_alt{0};
+    bool qnh_valid{false};
+    uint16_t qnh_dhpa{0};
     uint16_t sqwk{0};
 
     AircraftRecentEntry(const uint32_t ICAO_address)
@@ -126,15 +138,81 @@ struct AircraftRecentEntry {
         hits++;
     }
 
-    void set_frame_pos(ADSBFrame& frame, uint32_t parity) {
+    void set_frame_pos(ADSBFrame& frame, uint32_t parity, bool is_surface, bool has_rx_ref, float rx_lat, float rx_lon) {
         if (!parity)
             frame_pos_even = frame;
         else
             frame_pos_odd = frame;
 
+        bool decoded_pos = false;
+        adsb_pos candidate{false, false, 0.0f, 0.0f, 0};
+
+        // 1) Try global even/odd CPR pair if both are present, compatible, and fresh.
         if (!frame_pos_even.empty() && !frame_pos_odd.empty()) {
-            if (abs((int64_t)(frame_pos_even.get_rx_timestamp()) - (int64_t)(frame_pos_odd.get_rx_timestamp())) < O_E_FRAME_TIMEOUT)
-                pos = decode_frame_pos(frame_pos_even, frame_pos_odd);
+            const int32_t diff_s = static_cast<int32_t>(frame_pos_even.get_rx_timestamp() - frame_pos_odd.get_rx_timestamp());
+            const uint32_t dt = (diff_s < 0) ? (0U - static_cast<uint32_t>(diff_s)) : static_cast<uint32_t>(diff_s);
+            if (dt <= O_E_FRAME_TIMEOUT) {
+                candidate = decode_frame_pos(frame_pos_even, frame_pos_odd);
+                if (candidate.alt_valid) {
+                    pos.altitude = candidate.altitude;
+                    pos.alt_valid = true;
+                }
+                if (candidate.pos_valid) {
+                    pos.latitude = candidate.latitude;
+                    pos.longitude = candidate.longitude;
+                    pos.pos_valid = true;
+                    pos_is_surface = is_surface;
+                    decoded_pos = true;
+                }
+            }
+        }
+
+        // 2) Fallback: single-frame local CPR using aircraft's previous valid pos or receiver GPS.
+        if (!decoded_pos) {
+            const bool use_prev = pos.pos_valid;
+            if (use_prev || has_rx_ref) {
+                const float ref_lat = use_prev ? pos.latitude : rx_lat;
+                const float ref_lon = use_prev ? pos.longitude : rx_lon;
+                candidate = decode_frame_pos_local(frame, ref_lat, ref_lon, is_surface);
+
+                if (candidate.alt_valid) {
+                    pos.altitude = candidate.altitude;
+                    pos.alt_valid = true;
+                }
+                if (candidate.pos_valid) {
+                    bool jump_ok = true;
+                    if (use_prev) {
+                        const float max_deg = is_surface ? 0.05f : 0.5f;
+                        const float dlat = candidate.latitude - pos.latitude;
+                        float dlon = candidate.longitude - pos.longitude;
+                        if (dlon > 180.0f) dlon -= 360.0f;
+                        if (dlon < -180.0f) dlon += 360.0f;
+                        if (dlat > max_deg || dlat < -max_deg || dlon > max_deg || dlon < -max_deg)
+                            jump_ok = false;
+                    }
+                    if (jump_ok) {
+                        pos.latitude = candidate.latitude;
+                        pos.longitude = candidate.longitude;
+                        pos.pos_valid = true;
+                        pos_is_surface = is_surface;
+                    }
+                }
+            } else {
+                // Still decode altitude even without any CPR reference.
+                const uint8_t* raw_data = frame.get_raw_data();
+                const uint8_t tc = frame.get_msg_type();
+                const uint16_t raw12 = static_cast<uint16_t>((static_cast<uint16_t>(raw_data[5]) << 4) | (raw_data[6] >> 4));
+                bool alt_ok = false;
+                int32_t alt = 0;
+                if (tc >= 20 && tc <= 22)
+                    alt = decode_gnss_altitude(raw12, alt_ok);
+                else if (!is_surface)
+                    alt = decode_ac12_altitude(raw12, alt_ok);
+                if (alt_ok) {
+                    pos.altitude = alt;
+                    pos.alt_valid = true;
+                }
+            }
         }
     }
 
@@ -191,8 +269,19 @@ struct ADSBLogEntry {
     std::string callsign{};
     adsb_pos pos{};
     adsb_vel vel{};
+    uint8_t df{0};
+    uint8_t tc{0};
+    uint8_t corrected_bits{0};
     uint8_t vel_type{};
     uint8_t sil{};
+    uint8_t op_version{0};
+    uint8_t nacp{0};
+    uint8_t emergency_status{0};
+    bool sqwk_valid{false};
+    bool selected_alt_valid{false};
+    int32_t selected_alt{0};
+    bool qnh_valid{false};
+    uint16_t qnh_dhpa{0};
     uint16_t sqwk{};
 };
 
@@ -315,6 +404,8 @@ class ADSBRxDetailsView : public View {
     // if removed from the recent entries list.
     AircraftRecentEntry entry_{AircraftRecentEntry::invalid_key};
     bool airline_checked{false};
+    std::string last_airline_callsign{};
+    uint16_t last_logged_hits{0};
 
     // Per-aircraft logging: while the Log box is checked, each telemetry update for
     // this aircraft is appended to its own file (ADSB/Logs/AC_<ICAO>.TXT), after a
@@ -437,8 +528,13 @@ class ADSBRxView : public View {
 
     /* Event Handlers */
     void on_frame(const ADSBFrameMessage* message);
+    void on_gps(const GPSPosDataMessage* msg);
     void on_tick_second();
     void refresh_ui();
+
+    bool has_rx_gps_{false};
+    float rx_gps_lat_{0.0f};
+    float rx_gps_lon_{0.0f};
 
     SignalToken signal_token_tick_second{};
     uint8_t tick_count = 0;
@@ -503,6 +599,12 @@ class ADSBRxView : public View {
         [this](Message* const p) {
             const auto message = static_cast<const ADSBFrameMessage*>(p);
             this->on_frame(message);
+        }};
+    MessageHandlerRegistration message_handler_gps{
+        Message::ID::GPSPosData,
+        [this](Message* const p) {
+            const auto message = static_cast<const GPSPosDataMessage*>(p);
+            this->on_gps(message);
         }};
 };
 

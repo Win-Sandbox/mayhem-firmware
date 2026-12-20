@@ -117,17 +117,40 @@ void RecentEntriesTable<external_app::adsbrx::AircraftRecentEntries>::draw(
 
 namespace ui::external_app::adsbrx {
 
+static bool is_valid_bds20_callsign(const std::string& cs) {
+    uint8_t alnum_count = 0;
+    for (char ch : cs) {
+        if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) {
+            alnum_count++;
+        } else if (ch != ' ') {
+            return false;
+        }
+    }
+    return alnum_count >= 2;
+}
+
 /* ADSBLogger ********************************************/
 
 void ADSBLogger::log(const ADSBLogEntry& log_entry) {
     std::string log_line;
-    log_line.reserve(100);
+    log_line.reserve(128);
 
     log_line = log_entry.raw_data;
+    log_line += " DF:" + to_string_dec_uint(log_entry.df);
+    if (log_entry.df == DF_ADSB || log_entry.df == DF_TISB)
+        log_line += " TC:" + to_string_dec_uint(log_entry.tc);
+    if (log_entry.corrected_bits != 0)
+        log_line += " FEC:" + to_string_dec_uint(log_entry.corrected_bits);
     log_line += " ICAO:" + log_entry.icao;
 
-    if (log_entry.sqwk)
+    if (log_entry.sqwk_valid)
         log_line += " Squawk:" + to_string_dec_uint(log_entry.sqwk, 4, '0');
+
+    if (log_entry.emergency_status != 0) {
+        const char* es = emergency_status_str(log_entry.emergency_status);
+        if (es[0] != '\0')
+            log_line += std::string(" EMG:") + es;
+    }
 
     if (!log_entry.callsign.empty())
         log_line += " " + log_entry.callsign;
@@ -139,15 +162,28 @@ void ADSBLogger::log(const ADSBLogEntry& log_entry) {
         log_line += " Lat:" + to_string_decimal(log_entry.pos.latitude, 7) +
                     " Lon:" + to_string_decimal(log_entry.pos.longitude, 7);
 
-    if (log_entry.vel.valid)
+    if (log_entry.vel.valid) {
         log_line += " Type:" + to_string_dec_uint(log_entry.vel_type) +
                     " Hdg:" + to_string_dec_uint(log_entry.vel.heading) +
                     speed_type_msg[log_entry.vel.type] +
-                    to_string_dec_int(log_entry.vel.speed) +
-                    " Vrate:" + to_string_dec_int(log_entry.vel.v_rate);
+                    to_string_dec_int(log_entry.vel.speed);
+        if (log_entry.vel.v_rate_valid)
+            log_line += " Vrate:" + to_string_dec_int(log_entry.vel.v_rate);
+    }
+
+    if (log_entry.selected_alt_valid)
+        log_line += " TAlt:" + to_string_dec_int(log_entry.selected_alt);
+
+    if (log_entry.qnh_valid)
+        log_line += " QNH:" + to_string_dec_uint(log_entry.qnh_dhpa / 10U) + "." +
+                    to_string_dec_uint(log_entry.qnh_dhpa % 10U);
 
     if (log_entry.sil != 0)
         log_line += " Sil:" + to_string_dec_uint(log_entry.sil);
+
+    if (log_entry.op_version != 0 || log_entry.nacp != 0)
+        log_line += " Ver:" + to_string_dec_uint(log_entry.op_version) +
+                    " NACp:" + to_string_dec_uint(log_entry.nacp);
 
     log_file.write_entry(log_line);
 }
@@ -238,8 +274,6 @@ ADSBRxAircraftDetailsView::ADSBRxAircraftDetailsView(
                     text_type.set("Micro/ultralight autogyro");
                 else if (strcmp(aircraft_record.icao_type, "UHEL") == 0)
                     text_type.set("Micro/ultralight helicopter");
-                else if (strcmp(aircraft_record.icao_type, "SHIP") == 0)
-                    text_type.set("Airship");
                 else if (strcmp(aircraft_record.icao_type, "PARA") == 0)
                     text_type.set("Powered parachute/paraplane");
             }
@@ -355,6 +389,11 @@ void ADSBRxDetailsView::update(const AircraftRecentEntry& entry) {
 }
 
 void ADSBRxDetailsView::write_log(const AircraftRecentEntry& entry) {
+    // Skip duplicate 1 Hz ticks when no new frame has been received for this aircraft.
+    if (entry.hits == last_logged_hits)
+        return;
+    last_logged_hits = entry.hits;
+
     // One-time header with the static identity; keeps the telemetry lines compact.
     if (!ac_header_written_) {
         std::string header = "ICAO:" + entry.icao_str;
@@ -372,14 +411,23 @@ void ADSBRxDetailsView::write_log(const AircraftRecentEntry& entry) {
     if (entry.pos.pos_valid)
         line += " Lat:" + to_string_decimal(entry.pos.latitude, 5) +
                 " Lon:" + to_string_decimal(entry.pos.longitude, 5);
-    if (entry.velo.valid)
+    if (entry.velo.valid) {
         line += " Spd:" + to_string_dec_int(entry.get_ground_speed()) +
-                " Hdg:" + to_string_dec_uint(entry.velo.heading) +
-                " Vrate:" + to_string_dec_int(entry.velo.v_rate);
-    if (entry.sqwk)
+                " Hdg:" + to_string_dec_uint(entry.velo.heading);
+        if (entry.velo.v_rate_valid)
+            line += " Vrate:" + to_string_dec_int(entry.velo.v_rate);
+    }
+    if (entry.sqwk_valid)
         line += " Sqwk:" + to_string_dec_uint(entry.sqwk, 4, '0');
+    if (entry.emergency_status != 0) {
+        const char* es = emergency_status_str(entry.emergency_status);
+        if (es[0] != '\0')
+            line += std::string(" EMG:") + es;
+    }
+    if (entry.selected_alt_valid)
+        line += " TAlt:" + to_string_dec_int(entry.selected_alt);
 
-    // Skip ticks that carry no new telemetry (keeps the file useful, not a heartbeat).
+    // Skip ticks that carry no telemetry.
     if (line.empty())
         return;
     ac_log_file_.write_entry(rtc_time::now(), line.substr(1));
@@ -508,8 +556,12 @@ void ADSBRxDetailsView::on_orientation(const OrientationDataMessage* msg) {
 }
 
 void ADSBRxDetailsView::refresh_ui() {
-    // The following won't change for a given airborne aircraft.
-    // Try getting the airline's name from airlines.db.
+    // Re-query airlines.db whenever callsign changes.
+    if (entry_.callsign != last_airline_callsign) {
+        last_airline_callsign = entry_.callsign;
+        airline_checked = false;
+    }
+
     if (!airline_checked && !entry_.callsign.empty()) {
         airline_checked = true;
 
@@ -524,8 +576,6 @@ void ADSBRxDetailsView::refresh_ui() {
                 text_country.set(airline_record.country);
                 break;
             case DATABASE_RECORD_NOT_FOUND:
-                // text_airline.set("-"); // It's what it is constructed with
-                // text_country.set("-"); // It's what it is constructed with
                 break;
             case DATABASE_NOT_FOUND:
                 text_airline.set("No airlines.db file");
@@ -542,8 +592,8 @@ void ADSBRxDetailsView::refresh_ui() {
     text_callsign.set(entry_.callsign);
     text_infos.set(entry_.info_string);
     std::string str_sil = (entry_.sil > 0) ? " Sil:" + to_string_dec_uint(entry_.sil) : "";
-    std::string str_sqw = (entry_.sqwk > 0) ? " Sqw:" + to_string_dec_uint(entry_.sqwk) : "";
-    if (entry_.velo.heading < 360 && entry_.velo.speed >= 0)
+    std::string str_sqw = entry_.sqwk_valid ? " Sqw:" + to_string_dec_uint(entry_.sqwk, 4, '0') : "";
+    if (entry_.velo.valid && entry_.velo.heading < 360 && entry_.velo.speed >= 0)
         text_info2.set("Hdg:" + to_string_dec_uint(entry_.velo.heading) +
                        speed_type_msg[entry_.velo.type] + to_string_dec_int(entry_.velo.speed) + str_sil + str_sqw);
     else
@@ -618,32 +668,59 @@ void ADSBRxView::focus() {
     field_vga.focus();
 }
 
+void ADSBRxView::on_gps(const GPSPosDataMessage* msg) {
+    if (msg->lat >= -90.0f && msg->lat <= 90.0f && msg->lon >= -180.0f && msg->lon <= 180.0f) {
+        rx_gps_lat_ = msg->lat;
+        rx_gps_lon_ = msg->lon;
+        has_rx_gps_ = true;
+    }
+}
+
 void ADSBRxView::on_frame(const ADSBFrameMessage* message) {
     auto frame = message->frame;
     status_frame.toggle();
 
-    uint32_t ICAO_address;
-    uint32_t crc = frame.check_CRC();
+    const uint8_t df = frame.get_DF();
+    uint32_t ICAO_address = 0;
+    const uint32_t crc = frame.check_CRC();
 
-    if (crc != 0) {
+    if (df == 11) {
+        // DF11 lower 7 bits of CRC carry II/SI interrogator ID.
+        if (crc != 0U && (crc & 0xFFFF80U) != 0U)
+            return;
+        ICAO_address = frame.get_ICAO_address();
+        if (ICAO_address == 0U)
+            return;
+    } else if (crc != 0U) {
         if (find(recent, crc) != recent.end())
             ICAO_address = crc;
         else
             return;  // Bad frame, skip it.
     } else {
         ICAO_address = frame.get_ICAO_address();
-        if (ICAO_address == 0)
+        if (ICAO_address == 0U)
             return;  // Bad frame, skip it.
+    }
+
+    // For DF18 (TIS-B / ADS-R), only CF = 0, 1, 6 carry a valid 24-bit ICAO address.
+    if (df == DF_TISB) {
+        const uint8_t cf = frame.get_cf();
+        if (cf != 0U && cf != 1U && cf != 6U)
+            return;
     }
 
     status_good_frame.toggle();
 
-    rtc::RTC datetime;
-    rtcGetTime(&RTCD1, &datetime);  // Reading RTC directly to avoid DST transitions when calculating delta
-    frame.set_rx_timestamp(datetime.minute() * 60 + datetime.second());
+    // Monotonic uptime seconds (immune to DST, minute, and hour wrap).
+    frame.set_rx_timestamp(static_cast<uint32_t>(chTimeNow() / CH_FREQUENCY));
 
     // NB: Reference to update entry in-place.
     auto& entry = find_or_create_entry(ICAO_address);
+
+    // Smooth amplitude BEFORE incrementing hits so the first hit initializes cleanly.
+    entry.amp = (entry.hits == 0)
+                    ? message->amp
+                    : ((entry.amp * 15U) + message->amp) >> 4;
     entry.inc_hit();
     entry.reset_age();
 
@@ -651,118 +728,156 @@ void ADSBRxView::on_frame(const ADSBFrameMessage* message) {
         baseband::request_audio_beep(1000, 24000, 60);
     }
 
-    // Store smoothed amplitude on updates.
-    entry.amp = entry.hits == 0
-                    ? message->amp
-                    : ((entry.amp * 15) + message->amp) >> 4;
-
-    uint8_t df = frame.get_DF();
-
     if (df == 11)  // do not log DF11, because messages arrive too frequently
         return;
 
-    ADSBLogEntry log_entry;
+    ADSBLogEntry log_entry{};
     uint8_t* raw_data = frame.get_raw_data();
 
-    if (df & 0x10)  // 112 bits
+    if (df & 0x10) {  // 112 bits
         log_entry.raw_data = to_string_hex_array(raw_data, 14);
-    else {  // 56 bits
+    } else {  // 56 bits
         log_entry.raw_data = to_string_hex_array(raw_data, 7);
         log_entry.raw_data.append(14, ' ');
     }
 
+    log_entry.df = df;
+    log_entry.corrected_bits = message->corrected_bits;
     log_entry.icao = entry.icao_str;
 
-    // 17: // Extended squitter
-    // 18: // Extended squitter/non-transponder
-    if (df == DF_ADSB) {
-        uint8_t msg_type = frame.get_msg_type();
-        uint8_t msg_sub = frame.get_msg_sub();
+    // 17: Extended squitter (ADS-B)
+    // 18: Extended squitter / non-transponder (TIS-B / ADS-R)
+    if (df == DF_ADSB || df == DF_TISB) {
+        const uint8_t msg_type = frame.get_msg_type();
+        const uint8_t msg_sub = frame.get_msg_sub();
+        log_entry.tc = msg_type;
 
-        // transmitted when horizontal position information is not available but altitude information is available
         if (msg_type == 0) {
-            // Q-bit must be present
-            if (raw_data[5] & 1) {
-                int altitude = ((((raw_data[5] & 0xFE) << 3) | ((raw_data[6] & 0xF0) >> 4)) * 25) - 1000;
-
+            const uint16_t raw12 = static_cast<uint16_t>((static_cast<uint16_t>(raw_data[5]) << 4) | (raw_data[6] >> 4));
+            bool alt_ok = false;
+            const int32_t altitude = decode_ac12_altitude(raw12, alt_ok);
+            if (alt_ok) {
                 log_entry.pos.altitude = entry.pos.altitude = altitude;
                 log_entry.pos.alt_valid = entry.pos.alt_valid = true;
             }
         }
         // 1-4: Aircraft identification
-        else if ((msg_type >= AIRCRAFT_ID_L) && (msg_type <= AIRCRAFT_ID_H)) {
+        else if (msg_type >= AIRCRAFT_ID_L && msg_type <= AIRCRAFT_ID_H) {
             entry.set_callsign(decode_frame_id(frame));
             log_entry.callsign = entry.callsign;
         }
+        // 5-8: Surface position & movement
+        else if (msg_type >= SURFACE_POS_L && msg_type <= SURFACE_POS_H) {
+            entry.set_frame_pos(frame, raw_data[6] & 4U, true, has_rx_gps_, rx_gps_lat_, rx_gps_lon_);
+            log_entry.pos = entry.pos;
+
+            const adsb_surface_vel sv = decode_surface_vel(frame);
+            if (sv.spd_valid) {
+                entry.velo.speed = sv.speed_kt;
+                entry.velo.type = SPD_GND;
+                entry.velo.valid = true;
+            }
+            if (sv.trk_valid) {
+                entry.velo.heading = sv.track;
+                entry.velo.hdg_valid = true;
+            }
+            log_entry.vel = entry.velo;
+
+            if (entry.pos.pos_valid) {
+                entry.set_info_string(
+                    "SFC " + to_string_decimal(entry.pos.latitude, 4) +
+                    "," + to_string_decimal(entry.pos.longitude, 4));
+            }
+        }
         // 9-18: Airborne position (w/Baro Altitude)
         // 20-22: Airborne position (w/GNSS Height)
-        else if (((msg_type >= AIRBORNE_POS_BARO_L) && (msg_type <= AIRBORNE_POS_BARO_H)) ||
-                 ((msg_type >= AIRBORNE_POS_GPS_L) && (msg_type <= AIRBORNE_POS_GPS_H))) {
-            entry.set_frame_pos(frame, raw_data[6] & 4);
+        else if ((msg_type >= AIRBORNE_POS_BARO_L && msg_type <= AIRBORNE_POS_BARO_H) ||
+                 (msg_type >= AIRBORNE_POS_GPS_L && msg_type <= AIRBORNE_POS_GPS_H)) {
+            entry.set_frame_pos(frame, raw_data[6] & 4U, false, has_rx_gps_, rx_gps_lat_, rx_gps_lon_);
             log_entry.pos = entry.pos;
 
             if (entry.pos.pos_valid) {
                 std::string str_info =
                     "Alt:" + to_string_dec_int(entry.pos.altitude) +
-                    " Lat:" + to_string_decimal(entry.pos.latitude, 2) +
-                    " Lon:" + to_string_decimal(entry.pos.longitude, 2);
+                    " " + to_string_decimal(entry.pos.latitude, 4) +
+                    "," + to_string_decimal(entry.pos.longitude, 4);
                 entry.set_info_string(std::move(str_info));
             }
-            // 19: Airborne velocities
-        } else if (msg_type == AIRBORNE_VEL && msg_sub >= VEL_GND_SUBSONIC && msg_sub <= VEL_AIR_SUPERSONIC) {
+        }
+        // 19: Airborne velocities
+        else if (msg_type == AIRBORNE_VEL && msg_sub >= VEL_GND_SUBSONIC && msg_sub <= VEL_AIR_SUPERSONIC) {
             entry.set_frame_velo(frame);
             log_entry.vel = entry.velo;
             log_entry.vel_type = msg_sub;
-        } else if (msg_type == AIRBORNE_OP_STATUS) {  // for ver 1
-            entry.sil = frame.get_sil_value();
+        }
+        // 28: Emergency / Priority status & squawk
+        else if (msg_type == AIRBORNE_EMERGENCY && msg_sub == 1U) {
+            const adsb_emergency em = decode_frame_emergency(frame);
+            if (em.valid) {
+                entry.emergency_status = em.status;
+                entry.sqwk = em.squawk;
+                entry.sqwk_valid = true;
+                log_entry.emergency_status = em.status;
+                log_entry.sqwk = em.squawk;
+                log_entry.sqwk_valid = true;
+            }
+        }
+        // 29: Target state & status (selected altitude + QNH)
+        else if (msg_type == AIRBORNE_TARGET_STATE) {
+            const adsb_target_state ts = decode_frame_target_state(frame);
+            if (ts.alt_valid) {
+                entry.selected_alt = ts.selected_alt;
+                entry.selected_alt_valid = true;
+                log_entry.selected_alt = ts.selected_alt;
+                log_entry.selected_alt_valid = true;
+            }
+            if (ts.qnh_valid) {
+                entry.qnh_dhpa = ts.qnh_dhpa;
+                entry.qnh_valid = true;
+                log_entry.qnh_dhpa = ts.qnh_dhpa;
+                log_entry.qnh_valid = true;
+            }
+        }
+        // 31: Operational status
+        else if (msg_type == AIRBORNE_OP_STATUS) {
+            const adsb_op_status op = decode_frame_op_status(frame);
+            entry.op_version = op.version;
+            entry.nacp = op.nacp;
+            entry.sil = op.sil;
+            entry.gva = op.gva;
+            log_entry.op_version = op.version;
+            log_entry.nacp = op.nacp;
+            log_entry.sil = op.sil;
         }
     }
 
-    // 4: // surveillance, altitude reply
-    // 20: // Comm-B, altitude reply
-    // 21: // Comm-B, identity reply
-    if (df == 0 || df == 4 || df == 20) {  // Decode the 13 bit AC altitude field
-        uint8_t m_bit = raw_data[3] & (1 << 6);
-        uint8_t q_bit = raw_data[3] & (1 << 4);
-        int altitude = 0;
-
-        if (!m_bit) {     // units -> FEET
-            if (q_bit) {  // N is the 11 bit integer resulting from the removal of bit Q and M
-                int n = ((raw_data[2] & 31) << 6) |
-                        ((raw_data[3] & 0x80) >> 2) |
-                        ((raw_data[3] & 0x20) >> 1) |
-                        (raw_data[3] & 15);
-
-                // The final altitude is due to the resulting number multiplied by 25, minus 1000.
-                // altitude = 25N - 1000 (ft); minimum is -1000 ft when N=0 (Q=1, M=0 per ICAO Annex 10).
-                altitude = 25 * n - 1000;
-            }  // else N is an 11 bit Gillham coded altitude
+    // 0: Short air-air surveillance (ACAS)
+    // 4: Surveillance, altitude reply
+    // 16: Long air-air surveillance (ACAS)
+    // 20: Comm-B, altitude reply
+    if (df == 0 || df == 4 || df == 16 || df == 20) {
+        const uint16_t raw13 = static_cast<uint16_t>((static_cast<uint16_t>(raw_data[2] & 0x1FU) << 8) | raw_data[3]);
+        bool alt_ok = false;
+        const int32_t altitude = decode_ac13_altitude(raw13, alt_ok);
+        if (alt_ok) {
+            log_entry.pos.altitude = entry.pos.altitude = altitude;
+            log_entry.pos.alt_valid = entry.pos.alt_valid = true;
         }
-
-        log_entry.pos.altitude = entry.pos.altitude = altitude;
-        log_entry.pos.alt_valid = entry.pos.alt_valid = true;
     }
 
-    if (df == 5 || df == 21 ||
-        (df == 17 && frame.get_msg_type() == 28 && frame.get_msg_sub() == 1)) {  // Decode the squawk code
-        uint8_t* s = (df == 17) ? raw_data + 5 : raw_data + 2;                   // calc start of the code
-        uint16_t sqwk{0};
-
-        sqwk = ((s[1] & 0x80) >> 5) | ((s[0] & 0x02) >> 0) | ((s[0] & 0x08) >> 3);  // A
-        sqwk *= 10;
-        sqwk += ((s[1] & 0x02) << 1) | ((s[1] & 0x08) >> 2) | ((s[1] & 0x20) >> 5);  // B
-        sqwk *= 10;
-        sqwk += ((s[0] & 0x01) << 2) | ((s[0] & 0x04) >> 1) | ((s[0] & 0x10) >> 4);  // C
-        sqwk *= 10;
-        sqwk += ((s[1] & 0x01) << 2) | ((s[1] & 0x04) >> 1) | ((s[1] & 0x10) >> 4);  // D
-
+    // 5: Surveillance, identity reply
+    // 21: Comm-B, identity reply
+    if (df == 5 || df == 21) {
+        const uint16_t sqwk = decode_squawk_code(raw_data + 2);
         log_entry.sqwk = entry.sqwk = sqwk;
+        log_entry.sqwk_valid = entry.sqwk_valid = true;
     }
 
+    // BDS 2,0 aircraft identification in Comm-B reply
     if (df == 20 || df == 21) {
-        if (raw_data[4] == 0x20) {  // try decode as BDS20
+        if (raw_data[4] == BDS_ID) {
             std::string callsign = decode_frame_id(frame);
-            if (callsign.find('#') == std::string::npos) {  // all chars OK
+            if (is_valid_bds20_callsign(callsign)) {
                 entry.set_callsign(callsign);
                 log_entry.callsign = callsign;
             }

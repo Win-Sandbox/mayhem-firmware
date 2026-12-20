@@ -40,6 +40,8 @@ class ADSBRXProcessor : public BasebandProcessor {
 
    private:
     static constexpr size_t baseband_fs = 2'000'000;
+    static constexpr size_t window_size = 32;  // Power of two for masked ring indexing
+    static constexpr size_t window_mask = window_size - 1;
     size_t msg_len{112};
 
     ADSBFrame frame{};
@@ -47,12 +49,22 @@ class ADSBRXProcessor : public BasebandProcessor {
     bool decoding{false};
 
     uint32_t prev_mag{0};
-    int32_t amp{0};
+    uint32_t amp{0};
     size_t bit_count{0};
     size_t sample_count{0};
+    uint8_t byte{0};
+    uint8_t weak_bits{0};
 
-    uint32_t shifter[ADSB_PREAMBLE_LENGTH + 1];
+    // Slow fixed-point Q10 DC offset tracker & Q8 noise floor tracker
+    int32_t dc_re_q10{0};
+    int32_t dc_im_q10{0};
+    uint32_t noise_q8{4U << 8};
 
+    uint32_t win[window_size]{};
+    uint8_t win_idx{0};
+
+    static bool is_valid_df(uint8_t df);
+    void process_completed_frame();
     void on_beep_message(const AudioBeepMessage& message);
 
     /* NB: Threads should be the last members in the class definition. */

@@ -33,14 +33,17 @@ namespace adsb {
 
 enum downlink_format {
     DF_ADSB = 17,
-    DF_EHS_SQUAWK = 21,  // DF 21: Comm-B with identity reply . Mode S enhanced surveillance of squawk + (MB_field = Track and turn report (BDS 5,0)).
-                         // Confirmed that it is Detected correctly by dump1090. and sdrangel.
+    DF_TISB = 18,
+    DF_EHS_SQUAWK = 21,  // DF 21: Comm-B with identity reply.
 };
 
 enum type_code {
     TC_IDENT = 4,
     TC_AIRBORNE_POS = 11,
-    TC_AIRBORNE_VELO = 19
+    TC_AIRBORNE_VELO = 19,
+    TC_EMERGENCY = 28,
+    TC_TARGET_STATE = 29,
+    TC_OP_STATUS = 31
 };
 
 enum data_selector {
@@ -70,32 +73,68 @@ struct adsb_vel {
     int32_t speed;     // knot
     uint16_t heading;  // degree
     int32_t v_rate;    // ft/min
+    bool v_rate_valid{false};
+    bool hdg_valid{false};
 };
 
-const float CPR_MAX_VALUE = 131072.0;
+struct adsb_surface_vel {
+    bool spd_valid{false};
+    bool trk_valid{false};
+    uint8_t speed_kt{0};
+    uint16_t track{0};
+};
 
-const float adsb_lat_lut[58] = {
-    10.47047130, 14.82817437, 18.18626357, 21.02939493,
-    23.54504487, 25.82924707, 27.93898710, 29.91135686,
-    31.77209708, 33.53993436, 35.22899598, 36.85025108,
-    38.41241892, 39.92256684, 41.38651832, 42.80914012,
-    44.19454951, 45.54626723, 46.86733252, 48.16039128,
-    49.42776439, 50.67150166, 51.89342469, 53.09516153,
-    54.27817472, 55.44378444, 56.59318756, 57.72747354,
-    58.84763776, 59.95459277, 61.04917774, 62.13216659,
-    63.20427479, 64.26616523, 65.31845310, 66.36171008,
-    67.39646774, 68.42322022, 69.44242631, 70.45451075,
-    71.45986473, 72.45884545, 73.45177442, 74.43893416,
-    75.42056257, 76.39684391, 77.36789461, 78.33374083,
-    79.29428225, 80.24923213, 81.19801349, 82.13956981,
-    83.07199445, 83.99173563, 84.89166191, 85.75541621,
-    86.53536998, 87.00000000};
+struct adsb_emergency {
+    bool valid{false};
+    uint8_t status{0};
+    uint16_t squawk{0};
+};
+
+struct adsb_target_state {
+    bool alt_valid{false};
+    bool qnh_valid{false};
+    bool alt_is_fms{false};
+    int32_t selected_alt{0};
+    uint16_t qnh_dhpa{0};  // Pressure in 0.1 hPa (e.g. 10132 = 1013.2 hPa)
+};
+
+struct adsb_op_status {
+    uint8_t version{0};
+    uint8_t nacp{0};
+    uint8_t sil{0};
+    uint8_t gva{0};
+    bool sil_supp{false};
+};
+
+inline constexpr float CPR_MAX_VALUE = 131072.0f;
+
+inline constexpr float adsb_lat_lut[58] = {
+    10.47047130f, 14.82817437f, 18.18626357f, 21.02939493f,
+    23.54504487f, 25.82924707f, 27.93898710f, 29.91135686f,
+    31.77209708f, 33.53993436f, 35.22899598f, 36.85025108f,
+    38.41241892f, 39.92256684f, 41.38651832f, 42.80914012f,
+    44.19454951f, 45.54626723f, 46.86733252f, 48.16039128f,
+    49.42776439f, 50.67150166f, 51.89342469f, 53.09516153f,
+    54.27817472f, 55.44378444f, 56.59318756f, 57.72747354f,
+    58.84763776f, 59.95459277f, 61.04917774f, 62.13216659f,
+    63.20427479f, 64.26616523f, 65.31845310f, 66.36171008f,
+    67.39646774f, 68.42322022f, 69.44242631f, 70.45451075f,
+    71.45986473f, 72.45884545f, 73.45177442f, 74.43893416f,
+    75.42056257f, 76.39684391f, 77.36789461f, 78.33374083f,
+    79.29428225f, 80.24923213f, 81.19801349f, 82.13956981f,
+    83.07199445f, 83.99173563f, 84.89166191f, 85.75541621f,
+    86.53536998f, 87.00000000f};
 
 #include "mathdef.hpp"
 
-const float NZ = 15.0;
+inline constexpr float NZ = 15.0f;
 
 void make_frame_adsb(ADSBFrame& frame, const uint32_t ICAO_address);
+
+int32_t decode_ac12_altitude(uint16_t raw12, bool& valid);
+int32_t decode_ac13_altitude(uint16_t raw13, bool& valid);
+int32_t decode_gnss_altitude(uint16_t raw12, bool& valid);
+uint16_t decode_squawk_code(const uint8_t* s);
 
 void encode_frame_id(ADSBFrame& frame, const uint32_t ICAO_address, const std::string& callsign);
 std::string decode_frame_id(ADSBFrame& frame);
@@ -103,14 +142,18 @@ std::string decode_frame_id(ADSBFrame& frame);
 void encode_frame_pos(ADSBFrame& frame, const uint32_t ICAO_address, const int32_t altitude, const float latitude, const float longitude, const uint32_t time_parity);
 
 adsb_pos decode_frame_pos(ADSBFrame& frame_even, ADSBFrame& frame_odd);
+adsb_pos decode_frame_pos_local(ADSBFrame& frame, float ref_lat, float ref_lon, bool surface = false);
 
 void encode_frame_velo(ADSBFrame& frame, const uint32_t ICAO_address, const uint32_t speed, const float angle, const int32_t v_rate);
 
 adsb_vel decode_frame_velo(ADSBFrame& frame);
+adsb_surface_vel decode_surface_vel(ADSBFrame& frame);
+adsb_emergency decode_frame_emergency(ADSBFrame& frame);
+const char* emergency_status_str(uint8_t status);
+adsb_target_state decode_frame_target_state(ADSBFrame& frame);
+adsb_op_status decode_frame_op_status(ADSBFrame& frame);
 
-// void encode_frame_emergency(ADSBFrame& frame, const uint32_t ICAO_address, const uint8_t code);
-
-void encode_frame_squawk(ADSBFrame& frame, const uint16_t squawk);
+void encode_frame_squawk(ADSBFrame& frame, const uint32_t ICAO_address, const uint16_t squawk);
 
 } /* namespace adsb */
 

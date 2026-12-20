@@ -25,6 +25,7 @@
 #include "dsp_fir_taps.hpp"
 
 void SignalHunterProcessor::configure() {
+    configured.store(false, std::memory_order_release);
     decim_0.configure(taps_200k_decim_0.taps);
 
     window_idx = 0;
@@ -32,7 +33,7 @@ void SignalHunterProcessor::configure() {
     for (auto& v : window_buf) v = 0;
 
     reset_hunt_state();
-    configured = true;
+    configured.store(true, std::memory_order_release);
 }
 
 void SignalHunterProcessor::reset_hunt_state() {
@@ -44,30 +45,38 @@ void SignalHunterProcessor::reset_hunt_state() {
 }
 
 void SignalHunterProcessor::execute(const buffer_c8_t& buffer) {
+    if (!configured.load(std::memory_order_acquire)) return;
+
     // Process stream closure.
     // Deferred teardown ensures exclusive mutation of the hunt state by the BasebandThread,
     // preventing data races with on_message().
-    if (stream_close_requested.exchange(false)) {
-        stream.reset();
+    std::unique_ptr<StreamInput> old_stream{};
+    chSysLock();
+    if (stream_close_requested.exchange(false, std::memory_order_acq_rel)) {
+        old_stream.swap(stream);
         reset_hunt_state();
     }
+    chSysUnlock();
+    old_stream.reset();
 
     // Keep the stream active until M0 explicitly closes it.
-    if (!hunting && !stream) return;
+    StreamInput* const active_stream = stream.get();
+    if (!hunting.load(std::memory_order_acquire) && !active_stream) return;
 
     const auto out = decim_0.execute(buffer, dst_buffer);
     feed_channel_stats(out);
 
     // Pre-roll flush: first execute() call after CaptureConfigMessage creates stream.
-    if (flush_pending && stream_active && stream) {
+    if (flush_pending.load(std::memory_order_acquire) && stream_active.load(std::memory_order_acquire) && active_stream) {
         // Write ring buffer from oldest to newest sample (2 chunks due to wrap-around)
         size_t first = IQ_RING_SAMPLES - flush_start_idx;
-        stream->write(&iq_ring[flush_start_idx], first * sizeof(complex16_t));
+        active_stream->write(&iq_ring[flush_start_idx], first * sizeof(complex16_t));
         if (flush_start_idx > 0)
-            stream->write(&iq_ring[0], flush_start_idx * sizeof(complex16_t));
-        flush_pending = false;
+            active_stream->write(&iq_ring[0], flush_start_idx * sizeof(complex16_t));
+        flush_pending.store(false, std::memory_order_release);
     }
 
+    const uint32_t threshold = energy_threshold.load(std::memory_order_relaxed);
     for (size_t i = 0; i < out.count; i++) {
         auto s = out.p[i];
 
@@ -82,15 +91,15 @@ void SignalHunterProcessor::execute(const buffer_c8_t& buffer) {
 
         uint32_t avg = window_sum / WINDOW_SIZE;
 
-        switch (hunt_state.load()) {
+        switch (hunt_state.load(std::memory_order_acquire)) {
             case HuntState::IDLE:
                 // Only trigger new recordings if we are actively hunting.
                 // Prevents a stray trigger from starting a new capture right after manual STOP.
-                if (hunting && (avg > energy_threshold)) {
+                if (hunting.load(std::memory_order_acquire) && (avg > threshold)) {
                     HunterTriggerMessage msg{};
                     msg.energy = avg;
                     shared_memory.application_queue.push(msg);
-                    hunt_state = HuntState::AWAITING_STREAM;
+                    hunt_state.store(HuntState::AWAITING_STREAM, std::memory_order_release);
                 }
                 break;
 
@@ -98,19 +107,19 @@ void SignalHunterProcessor::execute(const buffer_c8_t& buffer) {
                 break;
 
             case HuntState::RECORDING:
-                if (avg < energy_threshold) {
-                    hangtime_counter = hangtime_samples_limit;
-                    hunt_state = HuntState::HANGTIME;
+                if (avg < threshold) {
+                    hangtime_counter = hangtime_samples_limit.load(std::memory_order_relaxed);
+                    hunt_state.store(HuntState::HANGTIME, std::memory_order_release);
                 }
                 break;
 
             case HuntState::HANGTIME:
-                if (avg > energy_threshold) {
-                    hunt_state = HuntState::RECORDING;
+                if (avg > threshold) {
+                    hunt_state.store(HuntState::RECORDING, std::memory_order_release);
                 } else if (--hangtime_counter == 0) {
                     HunterStopMessage stop_msg{};
                     shared_memory.application_queue.push(stop_msg);
-                    hunt_state = HuntState::AWAITING_CLOSE;
+                    hunt_state.store(HuntState::AWAITING_CLOSE, std::memory_order_release);
                 }
                 break;
 
@@ -122,8 +131,8 @@ void SignalHunterProcessor::execute(const buffer_c8_t& buffer) {
     }
 
     // Continue writing until M0 closes the stream, including in AWAITING_CLOSE.
-    if (stream_active && stream) {
-        stream->write(out.p, sizeof(complex16_t) * out.count);
+    if (stream_active.load(std::memory_order_acquire) && active_stream) {
+        active_stream->write(out.p, sizeof(complex16_t) * out.count);
     }
 }
 
@@ -131,22 +140,23 @@ void SignalHunterProcessor::on_message(const Message* const message) {
     switch (message->id) {
         case Message::ID::HunterConfig: {
             const auto& m = *reinterpret_cast<const HunterConfigMessage*>(message);
-            energy_threshold = m.energy_threshold;
+            energy_threshold.store(m.energy_threshold, std::memory_order_relaxed);
 
             // Convert hangtime to post-decimation samples:
             // 1 ms = 250 samples @ 250 kHz post-decimation rate (from 2 MHz baseband / 8x decimator)
             // This dynamic hangtime allows configurable silence tolerance (e.g., 500 ms)
-            hangtime_samples_limit = m.hangtime_ms * 250;
+            uint32_t limit = m.hangtime_ms * 250;
 
             // Addresses "WHAT-IF" integer underflow
-            if (hangtime_samples_limit == 0) {
-                hangtime_samples_limit = 1;
+            if (limit == 0) {
+                limit = 1;
             }
+            hangtime_samples_limit.store(limit, std::memory_order_relaxed);
 
-            if (!configured) configure();
+            if (!configured.load(std::memory_order_acquire)) configure();
 
             // Stream teardown is handled by CaptureConfig(nullptr).
-            hunting = m.start;
+            hunting.store(m.start, std::memory_order_release);
             break;
         }
 
@@ -156,17 +166,21 @@ void SignalHunterProcessor::on_message(const Message* const message) {
             if (m.config) {
                 // Synchronous allocation guarantees validity of m.config pointer
                 // (must not be deferred into execute(), see prior HardFault).
-                stream = std::make_unique<StreamInput>(m.config);
+                auto new_stream = std::make_unique<StreamInput>(m.config);
+                chSysLock();
+                stream.swap(new_stream);
+                stream_close_requested.store(false, std::memory_order_release);
                 flush_start_idx = iq_ring_idx;  // Snapshot: current write position
-                flush_pending = true;           // execute() will process ring buffer pre-roll
-                stream_active = true;
-                hunt_state = HuntState::RECORDING;
+                flush_pending.store(true, std::memory_order_release);
+                stream_active.store(true, std::memory_order_release);
+                hunt_state.store(HuntState::RECORDING, std::memory_order_release);
+                chSysUnlock();
             } else {
                 // This is the ONLY safe place to initiate stream teardown —
                 // it arrives after M0's CaptureThread has already fully drained
                 // and exited, so it's safe for execute() to reset() the stream.
-                stream_active = false;
-                stream_close_requested = true;
+                stream_active.store(false, std::memory_order_release);
+                stream_close_requested.store(true, std::memory_order_release);
             }
 
             break;

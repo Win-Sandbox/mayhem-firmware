@@ -46,7 +46,7 @@ void NoaaAptRx::update_params() {
 }
 
 void NoaaAptRx::execute(const buffer_c8_t& buffer) {
-    if (!configured) {
+    if (!__atomic_load_n(&configured, __ATOMIC_ACQUIRE)) {
         return;
     }
     const auto decim_0_out = decim_0.execute(buffer, dst_buffer);
@@ -100,7 +100,7 @@ void NoaaAptRx::execute(const buffer_c8_t& buffer) {
                         image_message.image[image_message.cnt++] = (audio_f[c]) * 255;
                     }
                 }
-                if (image_message.cnt >= 399) {
+                if (image_message.cnt >= 400) {
                     shared_memory.application_queue.push(image_message);
                     image_message.cnt = 0;
                     if (status_message.state != 2) {
@@ -135,6 +135,7 @@ void NoaaAptRx::on_message(const Message* const message) {
 
 void NoaaAptRx::configure(const NoaaAptRxConfigureMessage& message) {
     (void)message;
+    __atomic_store_n(&configured, false, __ATOMIC_RELEASE);
     constexpr size_t decim_0_input_fs = baseband_fs;
     constexpr size_t decim_0_output_fs = decim_0_input_fs / decim_0.decimation_factor;
     constexpr size_t decim_1_input_fs = decim_0_output_fs;
@@ -160,8 +161,10 @@ void NoaaAptRx::configure(const NoaaAptRxConfigureMessage& message) {
     audio_filter.configure(taps_64_bpf_2k4_bw_2k.taps);
     audio_output.configure(apt_audio_12k_notch_2k4_config, apt_audio_12k_lpf_2000hz_config);
     // channel_spectrum.set_decimation_factor(1);
+    cnt = 0;
+    image_message.cnt = 0;
     update_params();
-    configured = true;
+    __atomic_store_n(&configured, true, __ATOMIC_RELEASE);
 }
 
 void NoaaAptRx::capture_config(const CaptureConfigMessage& message) {

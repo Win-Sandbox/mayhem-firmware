@@ -43,7 +43,7 @@ VorRx::VorRx() {
 }
 
 void VorRx::execute(const buffer_c8_t& buffer) {
-    if (!configured) {
+    if (!__atomic_load_n(&configured, __ATOMIC_ACQUIRE)) {
         return;
     }
 
@@ -92,6 +92,7 @@ void VorRx::on_message(const Message* const message) {
 }
 
 void VorRx::configure(const AMConfigureMessage& message) {
+    __atomic_store_n(&configured, false, __ATOMIC_RELEASE);
     decim_0.configure(message.decim_0_filter.taps);
     decim_1.configure(message.decim_1_filter.taps);
     channel_filter.configure(message.channel_filter.taps, channel_filter_decimation_factor);
@@ -107,7 +108,7 @@ void VorRx::configure(const AMConfigureMessage& message) {
     channel_spectrum.set_decimation_factor(message.channel_spectrum_decimation_factor);
     audio_output.configure(message.audio_hpf_lpf_config);
 
-    configured = true;
+    __atomic_store_n(&configured, true, __ATOMIC_RELEASE);
 }
 
 void VorRx::PhaseOscillator::configure(float frequency_hz, float sample_rate_hz) {
@@ -137,6 +138,7 @@ void VorRx::PhaseOscillator::renormalize() {
 }
 
 void VorRx::configure_vor(const VorRxConfigureMessage& message) {
+    const bool was_configured = __atomic_exchange_n(&configured, false, __ATOMIC_ACQ_REL);
     vor_enabled = message.enabled;
     vor_reference_osc.configure(vor_reference_hz, 48000.0f);
     vor_subcarrier_osc.configure(vor_subcarrier_hz, 48000.0f);
@@ -152,6 +154,9 @@ void VorRx::configure_vor(const VorRxConfigureMessage& message) {
     vor_sub_prev_i = 0.0f;
     vor_sub_prev_q = 0.0f;
     vor_sample_count = 0;
+    if (was_configured) {
+        __atomic_store_n(&configured, true, __ATOMIC_RELEASE);
+    }
 }
 
 uint16_t VorRx::normalize_degrees(float degrees) {

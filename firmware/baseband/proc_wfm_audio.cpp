@@ -193,7 +193,7 @@ void WfmStereoDecoder::process_rds_24k_block(
 }
 
 void WidebandFMAudio::execute(const buffer_c8_t& buffer) {
-    if (!configured) {
+    if (!configured.load(std::memory_order_acquire)) {
         return;
     }
 
@@ -208,6 +208,8 @@ void WidebandFMAudio::execute(const buffer_c8_t& buffer) {
         const auto lr_taps = pending_lr_taps_;
         chSysUnlock();
         stereo_enabled = requested_stereo_enabled_.load(std::memory_order_relaxed);
+        lr_dec_2 = {};
+        lr_filter = {};
         lr_filter.configure(lr_taps);
         stereo_decoder.reset();
         stereo_status_timer = 0;
@@ -341,7 +343,7 @@ void WidebandFMAudio::execute(const buffer_c8_t& buffer) {
     /* -> 48kHz int16_t[32]  for wfm  ,   */
     /* -> 12kHz int16_t[8]   for wfmam ,  */
 
-    if (decim_1.decimation_factor() == 2) {
+    if (is_wfm) {
         if (stereo_enabled) {
             auto lr_2fs = lr_dec_2.execute(lr_4fs, stereo_work_buffer);
             auto lr_audio = lr_filter.execute(lr_2fs, stereo_work_buffer);
@@ -419,6 +421,7 @@ void WidebandFMAudio::on_message(const Message* const message) {
 }
 
 void WidebandFMAudio::configure_wfm(const WFMConfigureMessage& message) {
+    configured.store(false, std::memory_order_release);
     constexpr size_t decim_0_input_fs = baseband_fs;
     constexpr size_t decim_0_output_fs = decim_0_input_fs / decim_0.decimation_factor;
     constexpr size_t decim_1_input_fs = decim_0_output_fs;
@@ -453,10 +456,11 @@ void WidebandFMAudio::configure_wfm(const WFMConfigureMessage& message) {
 
     channel_spectrum.set_decimation_factor(1);
 
-    configured = true;
+    configured.store(true, std::memory_order_release);
 }
 
 void WidebandFMAudio::configure_wfmam(const WFMAMConfigureMessage& message) {
+    configured.store(false, std::memory_order_release);
     constexpr size_t decim_0_input_fs = baseband_fs;
     constexpr size_t decim_0_output_fs = decim_0_input_fs / decim_0.decimation_factor;
     constexpr size_t decim_1_input_fs = decim_0_output_fs;
@@ -486,7 +490,7 @@ void WidebandFMAudio::configure_wfmam(const WFMAMConfigureMessage& message) {
 
     channel_spectrum.set_decimation_factor(1);
 
-    configured = true;
+    configured.store(true, std::memory_order_release);
 }
 
 void WidebandFMAudio::capture_config(const CaptureConfigMessage& message) {

@@ -132,6 +132,7 @@ class CaptureProcessor : public BasebandProcessor {
     int32_t channel_filter_transition = 0;
 
     std::unique_ptr<StreamInput> stream{};
+    std::atomic<bool> configured{false};
 
     SpectrumCollector channel_spectrum{};
     size_t spectrum_interval_samples = 0;

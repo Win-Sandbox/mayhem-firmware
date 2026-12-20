@@ -38,13 +38,17 @@ void FilteredSpectrumCollector::on_message(const Message* const message) {
 bool FilteredSpectrumCollector::start_capture(
     const size_t decimation_factor) {
     if (!valid_decimation(decimation_factor, maximum_decimation)) {
-        capture_ready_ = false;
         return false;
     }
 
+    chSysLock();
+    if (capture_ready_) {
+        chSysUnlock();
+        return false;
+    }
     capture_decimation_ = decimation_factor;
     capture_count_ = 0;
-    capture_ready_ = false;
+    chSysUnlock();
     return true;
 }
 
@@ -53,29 +57,41 @@ bool FilteredSpectrumCollector::feed(
     const int32_t filter_low_frequency,
     const int32_t filter_high_frequency,
     const int32_t filter_transition) {
+    chSysLock();
+    if (capture_ready_) {
+        chSysUnlock();
+        return false;
+    }
+    const size_t capture_decimation = capture_decimation_;
+    const size_t offset = capture_count_;
+    chSysUnlock();
+
     set_filter(
         filter_low_frequency,
         filter_high_frequency,
         filter_transition);
 
-    const size_t required_samples = fft_samples * capture_decimation_;
+    const size_t required_samples = fft_samples * capture_decimation;
     const size_t copy_count = std::min(
-        channel.count, required_samples - capture_count_);
+        channel.count, required_samples - offset);
     std::copy_n(
         channel.p,
         copy_count,
-        capture_.begin() + capture_count_);
-    capture_count_ += copy_count;
+        capture_.begin() + offset);
 
-    if (capture_count_ == required_samples) {
-        sampling_rate_ = channel.sampling_rate / capture_decimation_;
-        capture_ready_ = true;
-        EventDispatcher::events_flag(EVT_MASK_SPECTRUM);
-        if (is_streaming()) {
-            capture_ready_ = true;
+    const bool streaming = is_streaming();
+    chSysLock();
+    capture_count_ = offset + copy_count;
+    const bool complete = (capture_count_ == required_samples);
+    if (complete) {
+        sampling_rate_ = channel.sampling_rate / capture_decimation;
+        capture_ready_ = streaming;
+    }
+    chSysUnlock();
+
+    if (complete) {
+        if (streaming) {
             EventDispatcher::events_flag(EVT_MASK_SPECTRUM);
-        } else {
-            capture_ready_ = false;
         }
         return true;
     }
@@ -83,21 +99,26 @@ bool FilteredSpectrumCollector::feed(
 }
 
 void FilteredSpectrumCollector::update() {
+    chSysLock();
     if (!capture_ready_) {
+        chSysUnlock();
         return;
     }
+    const size_t capture_decimation = capture_decimation_;
+    const uint32_t sampling_rate = sampling_rate_;
+    chSysUnlock();
 
     decim_0_.configure(taps_audio_spectrum_halfband.taps);
     const buffer_c16_t capture{
         capture_.data(),
-        fft_samples * capture_decimation_,
-        sampling_rate_ * capture_decimation_};
+        fft_samples * capture_decimation,
+        sampling_rate * capture_decimation};
     const buffer_c16_t stage_0{
         stage_0_.data(),
         stage_0_.size()};
     const auto filtered = decim_0_.execute(capture, stage_0);
 
-    if (capture_decimation_ == 4) {
+    if (capture_decimation == 4) {
         decim_1_.configure(taps_audio_spectrum_halfband.taps);
         const buffer_c16_t stage_1{
             stage_1_.data(),
@@ -106,7 +127,10 @@ void FilteredSpectrumCollector::update() {
     } else {
         post_message(filtered);
     }
+
+    chSysLock();
     capture_ready_ = false;
+    chSysUnlock();
 }
 
 void AMFilteredSpectrumCollector::on_message(const Message* const message) {

@@ -46,7 +46,7 @@ NarrowbandFMAudio::NarrowbandFMAudio() {
 void NarrowbandFMAudio::execute(const buffer_c8_t& buffer) {
     // bool new_state;
 
-    if (!configured) {
+    if (!configured.load(std::memory_order_acquire)) {
         return;
     }
 
@@ -191,6 +191,7 @@ void NarrowbandFMAudio::on_message(const Message* const message) {
 }
 
 void NarrowbandFMAudio::configure(const NBFMConfigureMessage& message) {
+    configured.store(false, std::memory_order_release);
     constexpr size_t decim_0_input_fs = baseband_fs;
     constexpr size_t decim_0_output_fs = decim_0_input_fs / decim_0.decimation_factor;
 
@@ -219,18 +220,26 @@ void NarrowbandFMAudio::configure(const NBFMConfigureMessage& message) {
     hpf.configure(audio_24k_hpf_30hz_config);
     ctcss_filter.configure(taps_64_lp_025_025.taps);
 
-    configured = true;
+    configured.store(true, std::memory_order_release);
 }
 
 void NarrowbandFMAudio::ddc_config(const AudioDDCConfigMessage& message) {
+    const bool was_configured = configured.exchange(false, std::memory_order_acq_rel);
     translating_decim_1.set_frequency(message.frequency);
     channel_spectrum.set_channel_filter_offset(message.frequency);
+    if (was_configured) {
+        configured.store(true, std::memory_order_release);
+    }
 }
 
 void NarrowbandFMAudio::pitch_rssi_config(const PitchRSSIConfigureMessage& message) {
+    const bool was_configured = configured.exchange(false, std::memory_order_acq_rel);
     pitch_rssi_enabled = message.enabled;
     audio_output.configure(!pitch_rssi_enabled);
     tone_delta = (message.rssi + 1000) * ((1ULL << 32) / 24000);
+    if (was_configured) {
+        configured.store(true, std::memory_order_release);
+    }
 }
 
 void NarrowbandFMAudio::capture_config(const CaptureConfigMessage& message) {

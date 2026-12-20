@@ -25,15 +25,18 @@
 #include "lpc43xx_cpp.hpp"
 using namespace lpc43xx;
 
+#include <algorithm>
+
 StreamOutput::StreamOutput(ReplayConfig* const config)
     : fifo_buffers_empty{buffers_empty.data(), buffer_count_max_log2},
       fifo_buffers_full{buffers_full.data(), buffer_count_max_log2},
       config{config},
-      data{std::make_unique<uint8_t[]>(config->read_size * config->buffer_count)} {
+      data{std::make_unique<uint8_t[]>(config->read_size * std::min(config->buffer_count, buffer_count_max))} {
     config->fifo_buffers_empty = &fifo_buffers_empty;
     config->fifo_buffers_full = &fifo_buffers_full;
 
-    for (size_t i = 0; i < config->buffer_count; i++) {
+    const size_t count = std::min(config->buffer_count, buffer_count_max);
+    for (size_t i = 0; i < count; i++) {
         // Set buffers to point consecutively in previously allocated unique_ptr "data"
         buffers[i] = {&(data.get()[i * config->read_size]), config->read_size};
         // Put all buffer pointers in the "empty buffer" FIFO
@@ -70,7 +73,7 @@ size_t StreamOutput::read(void* const data, const size_t length) {
         }
     }
 
-    config->baseband_bytes_received += length;
+    config->baseband_bytes_received += read;
 
     return read;
 }

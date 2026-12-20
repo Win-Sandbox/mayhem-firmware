@@ -34,6 +34,7 @@
 
 #include <cstddef>
 #include <array>
+#include <atomic>
 #include <complex>
 
 class WidebandSpectrum : public BasebandProcessor {
@@ -42,7 +43,7 @@ class WidebandSpectrum : public BasebandProcessor {
     void on_message(const Message* const message) override;
 
    private:
-    bool configured = false;
+    std::atomic<bool> configured{false};
     size_t baseband_fs = 20000000;
 
     void on_beep_message(const AudioBeepMessage& message);
@@ -54,6 +55,7 @@ class WidebandSpectrum : public BasebandProcessor {
      * See spec_an_shared.hpp. */
     spec_an::Engine sweep_engine{};
 
+    std::array<complex32_t, 256> spectrum_acc{};
     std::array<complex16_t, 256> spectrum{};
     size_t phase = 0, trigger = 127;
 

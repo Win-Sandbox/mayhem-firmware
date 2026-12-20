@@ -91,6 +91,11 @@ void LteRxProcessor::reset_worker_state() {
 }
 
 void LteRxProcessor::request_capture(uint64_t start_sample, size_t len, JobMode mode, uint16_t gen) {
+    chSysLock();
+    if (gen != tune_gen || pending_reset) {
+        chSysUnlock();
+        return;
+    }
     cap_start_sample = start_sample;
     cap_target_len = len;
     cap_filled = 0u;
@@ -99,6 +104,7 @@ void LteRxProcessor::request_capture(uint64_t start_sample, size_t len, JobMode 
     job_ready = false;
     mem_barrier();
     cap_active = true;
+    chSysUnlock();
 }
 
 void LteRxProcessor::process_acquire(uint16_t gen) {
@@ -197,12 +203,16 @@ void LteRxProcessor::process_acquire(uint16_t gen) {
         sync_state = lte::SyncState::MibLock;
     }
 
-    if (gen == tune_gen && !pending_reset) {
-        shared_memory.application_queue.push(LteCellMessage{cell_info, gen});
+    if (gen != tune_gen || pending_reset) {
+        return;
     }
 
+    shared_memory.application_queue.push(LteCellMessage{cell_info, gen});
+
     uint64_t next_sf0_pss = locked_pss_sample + ((sss.subframe == 0u) ? lte::kFrameSamples : lte::kHalfFrameSamples);
+    chSysLock();
     const uint64_t cur = sample_idx;
+    chSysUnlock();
     while (next_sf0_pss < cur + static_cast<uint64_t>(kPreMargin) + 2048ULL) {
         next_sf0_pss += lte::kFrameSamples;
     }
@@ -215,18 +225,33 @@ void LteRxProcessor::process_track(uint16_t gen) {
         return;
     }
 
+    int32_t expected_pos = kPreMargin;
+    if (cap_actual_start > cap_start_sample) {
+        const uint64_t slip = cap_actual_start - cap_start_sample;
+        expected_pos = (slip <= static_cast<uint64_t>(kPreMargin + 24))
+                           ? (kPreMargin - static_cast<int32_t>(slip))
+                           : -25;
+    }
+
     const auto pss = lte::track_pss_fine(
         cap_buf.data(),
         kTrackCapLen,
         pss_tpl,
         locked_nid2,
-        kPreMargin,
+        expected_pos,
         24);
+
+    if (gen != tune_gen || pending_reset) {
+        return;
+    }
 
     if (!pss.found) {
         ++missed_tracks;
     } else {
         const auto sss = lte::decode_sss(cap_buf.data(), kTrackCapLen, pss_tpl, pss, scratch);
+        if (gen != tune_gen || pending_reset) {
+            return;
+        }
         if (sss.found && sss.pci == locked_pci) {
             missed_tracks = 0u;
             cfo_hz = pss.cfo_hz;
@@ -244,6 +269,10 @@ void LteRxProcessor::process_track(uint16_t gen) {
                 scratch,
                 crs,
                 pbch);
+
+            if (gen != tune_gen || pending_reset) {
+                return;
+            }
 
             if (crs.valid) {
                 rsrp_dbm = crs.rsrp_dbm;
@@ -284,7 +313,9 @@ void LteRxProcessor::process_track(uint16_t gen) {
             }
 
             uint64_t next_sf0_pss = locked_pss_sample + ((sss.subframe == 0u) ? (lte::kFrameSamples * 2u) : lte::kHalfFrameSamples);
+            chSysLock();
             const uint64_t cur = sample_idx;
+            chSysUnlock();
             while (next_sf0_pss < cur + static_cast<uint64_t>(kPreMargin) + 2048ULL) {
                 next_sf0_pss += lte::kFrameSamples;
             }
@@ -301,7 +332,9 @@ void LteRxProcessor::process_track(uint16_t gen) {
     }
 
     uint64_t next_sf0_pss = locked_pss_sample + lte::kFrameSamples * 2u;
+    chSysLock();
     const uint64_t cur = sample_idx;
+    chSysUnlock();
     while (next_sf0_pss < cur + static_cast<uint64_t>(kPreMargin) + 2048ULL) {
         next_sf0_pss += lte::kFrameSamples;
     }
@@ -326,8 +359,14 @@ void LteRxProcessor::worker_run() {
                 chThdSleepMilliseconds(20);
                 continue;
             }
+            chSysLock();
             const uint16_t gen = tune_gen;
-            request_capture(sample_idx + 2048ULL, kAcqCapLen, JobMode::Acquire, gen);
+            const uint64_t cur = sample_idx;
+            const bool reset = pending_reset;
+            chSysUnlock();
+            if (!reset) {
+                request_capture(cur + 2048ULL, kAcqCapLen, JobMode::Acquire, gen);
+            }
         }
 
         chBSemWaitTimeout(&worker_sem_, MS2ST(50));
@@ -420,7 +459,9 @@ void LteRxProcessor::execute(const buffer_c8_t& buffer) {
         }
     }
 
+    chSysLock();
     sample_idx = block_end;
+    chSysUnlock();
 
     ++telemetry_blocks;
     if (telemetry_blocks >= kTelemetryBlocks) {
@@ -432,6 +473,7 @@ void LteRxProcessor::execute(const buffer_c8_t& buffer) {
 void LteRxProcessor::on_message(const Message* const message) {
     if (message->id == Message::ID::LteRxConfigure) {
         const auto cfg = static_cast<const LteRxConfigureMessage*>(message);
+        chSysLock();
         carrier_hz = cfg->carrier_hz;
         squelch_dbm = cfg->squelch_dbm;
         tune_gen = cfg->tune_gen;
@@ -440,6 +482,9 @@ void LteRxProcessor::on_message(const Message* const message) {
             job_ready = false;
             settle_blocks = 12u;
             pending_reset = true;
+        }
+        chSysUnlock();
+        if (cfg->reset_sync) {
             chBSemSignal(&worker_sem_);
         }
     }

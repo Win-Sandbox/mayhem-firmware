@@ -199,10 +199,15 @@ void GsmRxProcessor::process_job() {
         }
 
         if (sync.found) {
-            corr_quality = sync.corr_quality;
-            snr_db = sync.snr_db;
             const auto sch = gsm::decode_sch(soft_78);
             if (sch.valid) {
+                chSysLock();
+                if (gen != tune_gen || pending_reset) {
+                    chSysUnlock();
+                    return;
+                }
+                corr_quality = sync.corr_quality;
+                snr_db = sync.snr_db;
                 cfo_dphi_16 += sync.residual_dphi;
                 nco_step = cfo_dphi_16 << 16;
                 cfo_hz = static_cast<int16_t>((static_cast<int64_t>(cfo_dphi_16) * static_cast<int64_t>(gsm::kChannelFs)) >> 16);
@@ -224,31 +229,29 @@ void GsmRxProcessor::process_job() {
                 cell_info.rssi_dbm = rssi_dbm;
                 cell_info.snr_db = sync.snr_db;
                 cell_info.flags |= gsm::CellInfo::kFlagValidSch;
-
-                if (kind == CaptureKind::SchAcquire) {
-                    shared_memory.application_queue.push(GsmCellMessage{cell_info, gen});
-                }
+                const gsm::CellInfo cell_copy = cell_info;
 
                 schedule_next_frame();
+                chSysUnlock();
+
+                if (kind == CaptureKind::SchAcquire) {
+                    shared_memory.application_queue.push(GsmCellMessage{cell_copy, gen});
+                }
                 return;
             }
         }
 
-        if (kind == CaptureKind::SchAcquire) {
-            fcch_clear_req = true;
-            mem_barrier();
-            sync_state = gsm::SyncState::Searching;
-            return;
+        chSysLock();
+        if (gen == tune_gen && !pending_reset) {
+            if (kind == CaptureKind::SchAcquire || ++missed_sch >= 5u) {
+                fcch_clear_req = true;
+                mem_barrier();
+                sync_state = gsm::SyncState::Searching;
+            } else {
+                schedule_next_frame();
+            }
         }
-
-        ++missed_sch;
-        if (missed_sch >= 5u) {
-            fcch_clear_req = true;
-            mem_barrier();
-            sync_state = gsm::SyncState::Searching;
-            return;
-        }
-        schedule_next_frame();
+        chSysUnlock();
         return;
     }
 
@@ -262,6 +265,23 @@ void GsmRxProcessor::process_job() {
             bcch_soft[bcch_burst_idx]);
 
         if (gen != tune_gen || pending_reset) {
+            return;
+        }
+
+        bool push_cell = false;
+        bool push_neighbors = false;
+        gsm::CellInfo cell_copy{};
+        gsm::NeighborList neighbors{};
+
+        uint8_t l2_block[23];
+        bool l2_ok = false;
+        if (nb.found && bcch_burst_idx == 3u && (bcch_valid_mask | static_cast<uint8_t>(1u << 3)) == 0x0Fu) {
+            l2_ok = gsm::decode_bcch_block(bcch_soft, l2_block);
+        }
+
+        chSysLock();
+        if (gen != tune_gen || pending_reset) {
+            chSysUnlock();
             return;
         }
 
@@ -283,28 +303,35 @@ void GsmRxProcessor::process_job() {
 
             bcch_valid_mask |= static_cast<uint8_t>(1u << bcch_burst_idx);
 
-            if (bcch_burst_idx == 3u && bcch_valid_mask == 0x0Fu) {
-                uint8_t l2_block[23];
-                if (gsm::decode_bcch_block(bcch_soft, l2_block)) {
-                    sync_state = gsm::SyncState::BcchLock;
-                    const auto l3 = gsm::parse_bcch_l3(l2_block, cell_info);
-                    cell_info.bsic = bsic;
-                    cell_info.frame_number = current_fn;
-                    cell_info.cfo_hz = cfo_hz;
-                    cell_info.rssi_dbm = rssi_dbm;
-                    cell_info.snr_db = snr_db;
+            if (l2_ok) {
+                sync_state = gsm::SyncState::BcchLock;
+                const auto l3 = gsm::parse_bcch_l3(l2_block, cell_info);
+                cell_info.bsic = bsic;
+                cell_info.frame_number = current_fn;
+                cell_info.cfo_hz = cfo_hz;
+                cell_info.rssi_dbm = rssi_dbm;
+                cell_info.snr_db = snr_db;
 
-                    if (l3.updated_cell) {
-                        shared_memory.application_queue.push(GsmCellMessage{cell_info, gen});
-                    }
-                    if (l3.has_neighbors) {
-                        shared_memory.application_queue.push(GsmNeighborMessage{l3.neighbors, gen});
-                    }
+                if (l3.updated_cell) {
+                    cell_copy = cell_info;
+                    push_cell = true;
+                }
+                if (l3.has_neighbors) {
+                    neighbors = l3.neighbors;
+                    push_neighbors = true;
                 }
             }
         }
 
         schedule_next_frame();
+        chSysUnlock();
+
+        if (push_cell) {
+            shared_memory.application_queue.push(GsmCellMessage{cell_copy, gen});
+        }
+        if (push_neighbors) {
+            shared_memory.application_queue.push(GsmNeighborMessage{neighbors, gen});
+        }
     }
 }
 
@@ -666,12 +693,14 @@ void GsmRxProcessor::execute(const buffer_c8_t& buffer) {
 void GsmRxProcessor::on_message(const Message* const message) {
     if (message->id == Message::ID::GsmRxConfigure) {
         const auto cfg = static_cast<const GsmRxConfigureMessage*>(message);
+        chSysLock();
         carrier_hz = cfg->carrier_hz;
         squelch_dbm = cfg->squelch_dbm;
         tune_gen = cfg->tune_gen;
         if (cfg->reset_sync) {
             pending_reset = true;
         }
+        chSysUnlock();
     }
 }
 

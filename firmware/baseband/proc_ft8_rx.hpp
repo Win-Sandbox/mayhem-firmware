@@ -105,7 +105,7 @@ class FT8RxProcessor : public BasebandProcessor {
 
     AudioOutput audio_output{};
 
-    bool configured{false};
+    std::atomic<bool> configured{false};
 
     ft8_decoder_state_t decoder_state{};
 
@@ -170,6 +170,7 @@ class FT8RxProcessor : public BasebandProcessor {
     std::atomic<int32_t> pending_phase_adjust{0};
 
     uint32_t skip_samples{0};  // Samples to drop before the next capture, at 12 kHz
+    bool decimate_phase{false};
 
     void capture_config(const CaptureConfigMessage& message);
     void process_ft8_audio(const buffer_f32_t& audio);

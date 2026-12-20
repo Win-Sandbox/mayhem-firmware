@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstddef>
 
+#include <algorithm>
 #include <array>
 
 void WidebandSpectrum::execute(const buffer_c8_t& buffer) {
@@ -39,20 +40,33 @@ void WidebandSpectrum::execute(const buffer_c8_t& buffer) {
         return;
     }
 
-    if (!configured) return;
+    if (!configured.load(std::memory_order_acquire)) return;
 
     if (phase == 0) {
-        std::fill(spectrum.begin(), spectrum.end(), 0);
+        spectrum_acc.fill(complex32_t{0, 0});
     }
 
     for (size_t i = 0; i < spectrum.size(); i++) {
         // TODO: Removed window-presum windowing, due to lack of available code RAM.
         // TODO: Apply window to improve spectrum bin sidelobes.
-        spectrum[i] += buffer.p[i + 0];
-        spectrum[i] += buffer.p[i + 1024];
+        const auto s0 = buffer.p[i + 0];
+        const auto s1 = buffer.p[i + 1024];
+        spectrum_acc[i] += complex32_t{
+            static_cast<int32_t>(s0.real()) + s1.real(),
+            static_cast<int32_t>(s0.imag()) + s1.imag()};
     }
 
     if (phase == trigger) {
+        uint32_t shift = 0;
+        const size_t max_frames = trigger + 1;
+        while ((max_frames >> shift) > 127U) {
+            ++shift;
+        }
+        for (size_t i = 0; i < spectrum.size(); i++) {
+            const int32_t re = std::clamp<int32_t>(spectrum_acc[i].real() >> shift, -32768, 32767);
+            const int32_t im = std::clamp<int32_t>(spectrum_acc[i].imag() >> shift, -32768, 32767);
+            spectrum[i] = {static_cast<int16_t>(re), static_cast<int16_t>(im)};
+        }
         const buffer_c16_t buffer_c16{
             spectrum.data(),
             spectrum.size(),
@@ -87,7 +101,7 @@ void WidebandSpectrum::on_message(const Message* const msg) {
             return;
 
         case Message::ID::SpecAnConfig:
-            configured = false;
+            configured.store(false, std::memory_order_release);
             sweep_engine.configure(*reinterpret_cast<const SpecAnConfigMessage*>(msg), nullptr, baseband_thread);
             return;
 
@@ -96,31 +110,27 @@ void WidebandSpectrum::on_message(const Message* const msg) {
                 sweep_engine.process_pending();
                 return;
             }
-            break;
+            channel_spectrum.on_message(msg);
+            return;
 
-        default:
-            break;
-    }
-
-    const WidebandSpectrumConfigMessage message = *reinterpret_cast<const WidebandSpectrumConfigMessage*>(msg);
-
-    switch (msg->id) {
-        case Message::ID::UpdateSpectrum:
         case Message::ID::SpectrumStreamingConfig:
             channel_spectrum.on_message(msg);
-            break;
+            return;
 
-        case Message::ID::WidebandSpectrumConfig:
+        case Message::ID::WidebandSpectrumConfig: {
+            configured.store(false, std::memory_order_release);
+            const auto& message = *reinterpret_cast<const WidebandSpectrumConfigMessage*>(msg);
             sweep_engine.stop();
             baseband_fs = message.sampling_rate;
             trigger = message.trigger;
             baseband_thread.set_sampling_rate(baseband_fs);
             phase = 0;
-            configured = true;
-            break;
+            configured.store(true, std::memory_order_release);
+            return;
+        }
 
         default:
-            break;
+            return;
     }
 }
 

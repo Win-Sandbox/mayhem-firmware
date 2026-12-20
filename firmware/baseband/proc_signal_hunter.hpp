@@ -69,13 +69,13 @@ class SignalHunterProcessor : public BasebandProcessor {
     std::array<complex16_t, IQ_RING_SAMPLES> iq_ring{};
     size_t iq_ring_idx{0};
 
-    uint32_t energy_threshold{5000};
+    std::atomic<uint32_t> energy_threshold{5000};
 
     std::atomic<bool> hunting{false};
     std::atomic<bool> stream_active{false};
     std::atomic<bool> stream_close_requested{false};
 
-    bool configured{false};
+    std::atomic<bool> configured{false};
 
     // State machine tracking signal detection lifecycle
     enum class HuntState {
@@ -97,7 +97,7 @@ class SignalHunterProcessor : public BasebandProcessor {
     // Dynamic hangtime configuration: holds sample count in post-decimation domain (250 kHz rate).
     // Converted from milliseconds: hangtime_ms * 250 samples/ms.
     // Set dynamically via HunterConfigMessage to allow configurable silence tolerance.
-    uint32_t hangtime_samples_limit{0};
+    std::atomic<uint32_t> hangtime_samples_limit{0};
 
     std::unique_ptr<StreamInput> stream{};
 

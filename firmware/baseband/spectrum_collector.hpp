@@ -32,6 +32,7 @@
 
 #include <cstdint>
 #include <array>
+#include <atomic>
 
 #include "message.hpp"
 
@@ -53,7 +54,7 @@ class SpectrumCollector {
         const int32_t filter_transition);
 
    protected:
-    bool is_streaming() const { return streaming; }
+    bool is_streaming() const { return streaming.load(std::memory_order_acquire); }
     void set_filter(
         const int32_t filter_low_frequency,
         const int32_t filter_high_frequency,
@@ -66,7 +67,7 @@ class SpectrumCollector {
     ChannelSpectrumFIFO fifo{fifo_data, ChannelSpectrumConfigMessage::fifo_k};
 
     volatile bool channel_spectrum_request_update{false};
-    bool streaming{false};
+    std::atomic<bool> streaming{false};
     std::array<std::complex<float>, 256> channel_spectrum{};
     uint32_t channel_spectrum_sampling_rate{0};
     int32_t channel_filter_low_frequency{0};

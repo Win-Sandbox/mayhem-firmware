@@ -29,9 +29,17 @@
 
 #include "message.hpp"
 
+#include "ch.h"
+
 #include <cstdint>
 #include <cstddef>
 #include <array>
+
+void AudioOutput::set_stream(std::unique_ptr<StreamInput> new_stream) {
+    chSysLock();
+    stream.swap(new_stream);
+    chSysUnlock();
+}
 
 void AudioOutput::configure(const bool do_proc) {
     do_processing = do_proc;
@@ -145,9 +153,10 @@ void AudioOutput::write_stereo(
     for (size_t i = out_n; i < audio_buffer.count; i++) {
         audio_buffer.p[i].left = audio_buffer.p[i].right = 0;
     }
-    if (stream && audio_present) {
+    StreamInput* const active_stream = stream.get();
+    if (active_stream && audio_present) {
         // audio_buffer.p holds interleaved 16-bit {left, right} stereo PCM frames.
-        stream->write(audio_buffer.p, out_n * sizeof(audio_buffer.p[0]));
+        active_stream->write(audio_buffer.p, out_n * sizeof(audio_buffer.p[0]));
     }
 
     feed_audio_stats(sum_buf);
@@ -183,8 +192,9 @@ void AudioOutput::fill_audio_buffer(const buffer_s16_t& audio, const bool send_t
     for (size_t i = 0; i < audio_buffer.count; i++) {
         audio_buffer.p[i].left = audio_buffer.p[i].right = audio.p[i];
     }
-    if (stream && send_to_fifo) {
-        stream->write(audio.p, audio_buffer.count * sizeof(int16_t));
+    StreamInput* const active_stream = stream.get();
+    if (active_stream && send_to_fifo) {
+        active_stream->write(audio.p, audio_buffer.count * sizeof(int16_t));
     }
 
     feed_audio_stats(audio);
@@ -230,8 +240,9 @@ void AudioOutput::fill_audio_buffer(const buffer_s16_t& audio, const bool send_t
         stream_count = out_n;
     }
 
-    if (stream && send_to_fifo) {
-        stream->write(audio_int.data(), stream_count * sizeof(audio_int[0]));
+    StreamInput* const active_stream = stream.get();
+    if (active_stream && send_to_fifo) {
+        active_stream->write(audio_int.data(), stream_count * sizeof(audio_int[0]));
     }
 
     feed_audio_stats(audio);

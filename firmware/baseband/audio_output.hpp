@@ -53,9 +53,7 @@ class AudioOutput {
     void write(const buffer_f32_t& audio);
     void write_stereo(const buffer_s16_t& sum, const buffer_s16_t& diff, const float diff_gain, const float stereo_blend);
 
-    void set_stream(std::unique_ptr<StreamInput> new_stream) {
-        stream = std::move(new_stream);
-    }
+    void set_stream(std::unique_ptr<StreamInput> new_stream);
 
     bool is_squelched();
 

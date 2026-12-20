@@ -157,6 +157,8 @@ void DabProcessor::operator delete(void* ptr) noexcept {
 #pragma GCC diagnostic ignored "-Weffc++"
 /* operator new zeroes the entire DabProcessor allocation before construction,
  * so zero-valued members need not emit hundreds of store/memset calls here. */
+DabProcessor::WorkerState::WorkerState(dab::ZeroedTag) {}
+
 DabProcessor::DabProcessor()
     : depuncture_(dab::ZeroedTag{}),
       corrector_(dab::ZeroedTag{}),
@@ -168,15 +170,16 @@ DabProcessor::DabProcessor()
 #endif
       audio_ring_(dab::ZeroedTag{}),
       superframe_(dab::ZeroedTag{}),
-      msc_schedule_(dab::ZeroedTag{}) {
+      msc_schedule_(dab::ZeroedTag{}),
+      worker_(dab::ZeroedTag{}) {
     viterbi_.reset();
     superframe_.reset();
     audio_ring_.attach(aac_pcm_.data());
     audio_ring_isr = &audio_ring_;
     dab::audio_out::set_refill(audio_ring_refill);
-    chBSemInit(&worker_sem_, TRUE);
+    chBSemInit(&worker_.sem, TRUE);
     /* Below the event thread too: on_message() must not wait for decoding. */
-    worker_thread_ = chThdCreateStatic(dab_worker_wa, sizeof(dab_worker_wa), NORMALPRIO - 10, dab_worker_main, this);
+    worker_.thread = chThdCreateStatic(dab_worker_wa, sizeof(dab_worker_wa), NORMALPRIO - 10, dab_worker_main, this);
     baseband_thread.start();
 #ifdef PRALINE
     rssi_thread.start();
@@ -184,13 +187,16 @@ DabProcessor::DabProcessor()
 }
 #pragma GCC diagnostic pop
 
+DabProcessor::WorkerState::~WorkerState() {
+    stop = true;
+    chBSemSignal(&sem);
+    if (thread != nullptr)
+        chThdWait(thread);
+}
+
 DabProcessor::~DabProcessor() {
     dab::audio_out::set_refill(nullptr);
     audio_ring_isr = nullptr;
-    worker_stop_ = true;
-    chBSemSignal(&worker_sem_);
-    if (worker_thread_ != nullptr)
-        chThdWait(worker_thread_);
 }
 
 void DabProcessor::execute(const buffer_c8_t& buffer) {
@@ -205,7 +211,7 @@ void DabProcessor::execute(const buffer_c8_t& buffer) {
     execute_fast(buffer);
 
     /* Once a transfer: new jobs, and an audio slot the interrupt may have freed. */
-    chBSemSignal(&worker_sem_);
+    chBSemSignal(&worker_.sem);
 }
 
 bool DabProcessor::push_job(const Job& job) {
@@ -944,9 +950,9 @@ void DabProcessor::end_of_frame() {
 /* ---- The worker ---- */
 
 void DabProcessor::worker_run() {
-    while (!worker_stop_) {
-        chBSemWait(&worker_sem_);
-        while (!worker_stop_ && worker_step()) {
+    while (!worker_.stop) {
+        chBSemWait(&worker_.sem);
+        while (!worker_.stop && worker_step()) {
         }
     }
 }

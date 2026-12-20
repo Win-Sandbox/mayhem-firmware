@@ -99,39 +99,29 @@ uint32_t ReplayThread::run() {
         };
         if (chThdShouldTerminate()) return TERMINATED;
 
-        constexpr size_t block_size = 512;
-
         // While empty buffers fifo is not empty...
         while (!exchange.empty() && !chThdShouldTerminate()) {
             prefill_buffer = exchange.get_prefill();
 
             if (prefill_buffer == nullptr) {
-                exchange.put_app(prefill_buffer);
-            } else {
-                size_t blocks = config.read_size / block_size;
-                size_t used = 0;
-
-                for (size_t c = 0; c < blocks; c++) {
-                    auto read_result = reader->read(&((uint8_t*)prefill_buffer->data())[c * block_size], block_size);
-                    if (read_result.is_error()) {
-                        return READ_ERROR;
-                    }
-                    used += read_result.value();
-                    if (read_result.value() < block_size) {
-                        break;
-                    }
-                }
-
-                if (used == 0) {
-                    exchange.put_app(prefill_buffer);
-                    break;
-                }
-
-                align_replay_buffer(prefill_buffer->data(), prefill_buffer->capacity(), used);
-                prefill_buffer->set_size(used);
-
-                exchange.put(prefill_buffer);
+                break;
             }
+
+            auto read_result = reader->read(prefill_buffer->data(), prefill_buffer->capacity());
+            if (read_result.is_error()) {
+                return READ_ERROR;
+            }
+
+            const size_t used = read_result.value();
+            if (used == 0) {
+                exchange.put_app(prefill_buffer);
+                break;
+            }
+
+            align_replay_buffer(prefill_buffer->data(), prefill_buffer->capacity(), used);
+            prefill_buffer->set_size(used);
+
+            exchange.put(prefill_buffer);
         };
 
         if (chThdShouldTerminate()) return TERMINATED;
@@ -198,7 +188,7 @@ uint32_t ReplayThread::run() {
     while (!exchange.empty()) {
         auto* buffer = exchange.get_prefill();
         if (!buffer) break;
-        if (!fill_buffer(buffer, 512))
+        if (!fill_buffer(buffer, buffer->capacity()))
             return chThdShouldTerminate() ? TERMINATED : READ_ERROR;
         exchange.put(buffer);
     }

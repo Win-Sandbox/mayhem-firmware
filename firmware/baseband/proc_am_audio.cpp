@@ -41,7 +41,7 @@ NarrowbandAMAudio::NarrowbandAMAudio() {
 }
 
 void NarrowbandAMAudio::execute(const buffer_c8_t& buffer) {
-    if (!configured) {
+    if (!configured.load(std::memory_order_acquire)) {
         return;
     }
 
@@ -191,6 +191,7 @@ void NarrowbandAMAudio::on_message(const Message* const message) {
 }
 
 void NarrowbandAMAudio::configure(const AMConfigureMessage& message) {
+    configured.store(false, std::memory_order_release);
     constexpr size_t decim_0_input_fs = baseband_fs;
     constexpr size_t decim_0_output_fs = decim_0_input_fs / decim_0.decimation_factor;
 
@@ -223,12 +224,16 @@ void NarrowbandAMAudio::configure(const AMConfigureMessage& message) {
     audio_output.configure(message.audio_hpf_lpf_config);  // hpf in all AM demod modes (AM-6K/9K, USB/LSB,DSB), except Wefax (lpf there).
     squelch_level = message.squelch_level;
 
-    configured = true;
+    configured.store(true, std::memory_order_release);
 }
 
 void NarrowbandAMAudio::ddc_config(const AudioDDCConfigMessage& message) {
+    const bool was_configured = configured.exchange(false, std::memory_order_acq_rel);
     translating_decim_1.set_frequency(message.frequency);
     channel_spectrum.set_channel_filter_offset(message.frequency);
+    if (was_configured) {
+        configured.store(true, std::memory_order_release);
+    }
 }
 
 void NarrowbandAMAudio::capture_config(const CaptureConfigMessage& message) {

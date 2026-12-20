@@ -37,7 +37,7 @@ Optional<File::Error> File::open_fatfs(const std::filesystem::path& filename, BY
     auto result = f_open(&f, reinterpret_cast<const TCHAR*>(filename.c_str()), mode);
     if (result == FR_OK) {
         if (mode & FA_OPEN_ALWAYS) {
-            const auto result = f_lseek(&f, f_size(&f));
+            result = f_lseek(&f, f_size(&f));
             if (result != FR_OK) {
                 f_close(&f);
             }

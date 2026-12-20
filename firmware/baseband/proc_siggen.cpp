@@ -28,13 +28,19 @@
 #include <cstdint>
 
 void SigGenProcessor::execute(const buffer_c8_t& buffer) {
-    if (!configured) return;
+    if (!configured.load(std::memory_order_acquire)) return;
+
+    const uint32_t cur_tone_delta = tone_delta.load(std::memory_order_relaxed);
 
     for (size_t i = 0; i < buffer.count; i++) {
         if (!sample_count && auto_off) {
-            configured = false;
+            configured.store(false, std::memory_order_release);
             txprogress_message.done = true;
             shared_memory.application_queue.push(txprogress_message);
+            for (size_t j = i; j < buffer.count; j++) {
+                buffer.p[j] = {0, 0};
+            }
+            break;
         } else
             sample_count--;
 
@@ -46,7 +52,7 @@ void SigGenProcessor::execute(const buffer_c8_t& buffer) {
             // Digital BPSK consecutive 0,1,0,...continuous cycle, 1 bit/symbol, at rate of 2 symbols / Freq Tone Periode... without any Pulse shape at the moment .
             re = (((tone_phase & 0xFF000000) >> 24) & 0x80) ? 127 : -128;  // Sending 2 bits by Periode T of the GUI tone, alternative static phasor to 0, -180º , 0º
             im = 0;
-            tone_phase += tone_delta;  // In BPSK-QSPK we are using to calculate each 1/4 of the periode.
+            tone_phase += cur_tone_delta;  // In BPSK-QSPK we are using to calculate each 1/4 of the periode.
         } else if (modulation == 3) {
             // Digital QPSK  consecutive 00, 01, 10, 11,00, ...continuous cycle ,2 bits/symbol, at rate of 4 symbols / Freq Tone Periode. not random., without any Pulse shape at the moment.
             switch (((tone_phase & 0xFF000000) >> 24)) {
@@ -77,7 +83,7 @@ void SigGenProcessor::execute(const buffer_c8_t& buffer) {
                 default:
                     break;
             }
-            tone_phase += tone_delta;  // In BPSK-QSPK we are using to calculate each 1/4 of the periode.
+            tone_phase += cur_tone_delta;  // In BPSK-QSPK we are using to calculate each 1/4 of the periode.
         } else if (modulation == 7) {
             // Pulsed CW, 25% duty cycle.
             if (tone_phase < 1073741824)  // 1073741824 = 2^32*(25/100)
@@ -85,8 +91,8 @@ void SigGenProcessor::execute(const buffer_c8_t& buffer) {
             else
                 re = 0;
             im = 0;
-            tone_phase += tone_delta;  // In Pulsed CW we are using to calculate each periode.
-        } else {                       // Other modulations: FM, DSB, AM
+            tone_phase += cur_tone_delta;  // In Pulsed CW we are using to calculate each periode.
+        } else {                           // Other modulations: FM, DSB, AM
             if (tone_shape == 0) {
                 // Sine
                 sample = (sine_table_i8[(tone_phase & 0xFF000000) >> 24]);
@@ -125,8 +131,8 @@ void SigGenProcessor::execute(const buffer_c8_t& buffer) {
                 }
             }
 
-            if (tone_shape != 5) {         // All periodic except Pseudo Random White Noise.
-                tone_phase += tone_delta;  // In periodic signals we are using phase to generate the tone to be modulated.
+            if (tone_shape != 5) {             // All periodic except Pseudo Random White Noise.
+                tone_phase += cur_tone_delta;  // In periodic signals we are using phase to generate the tone to be modulated.
             }
 
             if (modulation == 1) {
@@ -161,12 +167,11 @@ void SigGenProcessor::execute(const buffer_c8_t& buffer) {
 };
 
 void SigGenProcessor::on_message(const Message* const msg) {
-    const auto message = *reinterpret_cast<const SigGenConfigMessage*>(msg);
-
     switch (msg->id) {
-        case Message::ID::SigGenConfig:
+        case Message::ID::SigGenConfig: {
+            configured.store(false, std::memory_order_release);
+            const auto& message = *reinterpret_cast<const SigGenConfigMessage*>(msg);
             if (!message.bw) {
-                configured = false;
                 return;
             }
 
@@ -183,11 +188,12 @@ void SigGenProcessor::on_message(const Message* const msg) {
             // lfsr = seed_value ;  		// Finally not used , init lfsr 8 bits.
             lfsr_16 = seed_value_16;  // init lfsr 16 bits.
 
-            configured = true;
+            configured.store(true, std::memory_order_release);
             break;
+        }
 
         case Message::ID::SigGenTone:
-            tone_delta = reinterpret_cast<const SigGenToneMessage*>(msg)->tone_delta;
+            tone_delta.store(reinterpret_cast<const SigGenToneMessage*>(msg)->tone_delta, std::memory_order_relaxed);
             break;
 
         default:

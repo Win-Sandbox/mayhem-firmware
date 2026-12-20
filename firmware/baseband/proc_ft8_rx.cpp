@@ -107,8 +107,9 @@ FT8RxProcessor::FT8RxProcessor() {
     audio_output.configure(false);
 
     ft8_portapack_init(&decoder_state);
+    decimate_phase = false;
 
-    configured = true;
+    configured.store(true, std::memory_order_release);
 }
 
 FT8RxProcessor::~FT8RxProcessor() {
@@ -116,7 +117,7 @@ FT8RxProcessor::~FT8RxProcessor() {
 }
 
 void FT8RxProcessor::execute(const buffer_c8_t& buffer) {
-    if (!configured) return;
+    if (!configured.load(std::memory_order_acquire)) return;
 
     const auto decim_0_out = decim_0.execute(buffer, dst_buffer);
     const auto decim_1_out = decim_1.execute(decim_0_out, dst_buffer);
@@ -139,8 +140,6 @@ void FT8RxProcessor::execute(const buffer_c8_t& buffer) {
 void FT8RxProcessor::process_ft8_audio(const buffer_f32_t& audio) {
     // 24 kHz to 12 kHz. The 11 kHz channel filter already bandlimits the input, so the
     // decimation aliases nothing back into the 200-2500 Hz FT8 band.
-    static bool decimate_phase = false;
-
     for (size_t i = 0; i < audio.count; i++) {
         float sample = audio.p[i];
 

@@ -107,7 +107,7 @@ class NarrowbandFMAudio : public BasebandProcessor {
     static constexpr float k = 32768.0f;
     static constexpr float ki = 1.0f / k;
 
-    bool configured{false};
+    std::atomic<bool> configured{false};
     // RequestSignalMessage sig_message { RequestSignalMessage::Signal::Squelched };
     CodedSquelchMessage ctcss_message{0};
 

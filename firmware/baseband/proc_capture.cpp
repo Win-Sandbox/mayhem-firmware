@@ -36,19 +36,26 @@ CaptureProcessor::CaptureProcessor() {
 }
 
 void CaptureProcessor::execute(const buffer_c8_t& buffer) {
+    if (!configured.load(std::memory_order_acquire)) {
+        return;
+    }
+
     const auto direction = requested_fs4_direction_.load(std::memory_order_relaxed);
     if (direction != applied_fs4_direction_) {
+        chSysLock();
         decim_0.configure_fs4(decim_0_taps_, direction);
         applied_fs4_direction_ = direction;
+        chSysUnlock();
         reset_spectrum_capture();
     }
 
     auto decim_0_out = decim_0.execute(buffer, dst_buffer);
     auto out_buffer = decim_1.execute(decim_0_out, dst_buffer);
 
-    if (stream) {
+    StreamInput* const active_stream = stream.get();
+    if (active_stream) {
         const size_t bytes_to_write = sizeof(*out_buffer.p) * out_buffer.count;
-        const size_t written = stream->write(out_buffer.p, bytes_to_write);
+        const size_t written = active_stream->write(out_buffer.p, bytes_to_write);
         if (written != bytes_to_write) {
             // TODO: Send an error message to the app?
         }
@@ -141,6 +148,7 @@ void CaptureProcessor::on_message(const Message* const message) {
 }
 
 void CaptureProcessor::sample_rate_config(const SampleRateConfigMessage& message) {
+    configured.store(false, std::memory_order_release);
     const auto sample_rate = message.sample_rate;
 
     // The actual sample rate is the requested rate * the oversample rate.
@@ -207,13 +215,17 @@ void CaptureProcessor::sample_rate_config(const SampleRateConfigMessage& message
             break;
     }
     reset_spectrum_capture();
+    configured.store(true, std::memory_order_release);
 }
 
 void CaptureProcessor::capture_config(const CaptureConfigMessage& message) {
-    if (message.config)
-        stream = std::make_unique<StreamInput>(message.config);
-    else
-        stream.reset();
+    std::unique_ptr<StreamInput> new_stream{};
+    if (message.config) {
+        new_stream = std::make_unique<StreamInput>(message.config);
+    }
+    chSysLock();
+    stream.swap(new_stream);
+    chSysUnlock();
 }
 
 int main() {

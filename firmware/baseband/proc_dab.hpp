@@ -146,10 +146,6 @@ class DabProcessor : public BasebandProcessor {
     uint8_t find_free_slot() const;
     void release_slot(uint8_t slot);
 
-    BinarySemaphore worker_sem_;
-    Thread* worker_thread_;
-    volatile bool worker_stop_;
-
     /* ---- execute(): the sample path ---- */
 
     void execute_fast(const buffer_c8_t& buffer);
@@ -545,6 +541,19 @@ class DabProcessor : public BasebandProcessor {
     uint8_t fibs_seen_;
     /* FIBs that passed CRC, ever; execute() reads it for frames_since_fib_. */
     volatile uint32_t fib_ok_count_;
+
+    /* Joined in its destructor AFTER baseband_thread's destructor runs, so
+     * execute() can no longer touch jobs_ or worker_.sem during teardown. */
+    struct WorkerState {
+        BinarySemaphore sem;
+        Thread* thread;
+        volatile bool stop;
+        WorkerState(dab::ZeroedTag);
+        WorkerState(const WorkerState&) = delete;
+        WorkerState& operator=(const WorkerState&) = delete;
+        ~WorkerState();
+    };
+    WorkerState worker_;
 
     /* Threads must be the last members, started from the constructor body:
      * started from their own constructors they run before EventDispatcher::run()

@@ -59,7 +59,7 @@ void WeFaxRx::update_params() {
 
 void WeFaxRx::execute(const buffer_c8_t& buffer) {
     // This is called at 3072000 / 2048 = 1500Hz
-    if (!configured) return;
+    if (!__atomic_load_n(&configured, __ATOMIC_ACQUIRE)) return;
     const auto decim_0_out = decim_0.execute(buffer, dst_buffer);
     const auto decim_1_out = decim_1.execute(decim_0_out, dst_buffer);
 
@@ -107,7 +107,7 @@ void WeFaxRx::execute(const buffer_c8_t& buffer) {
                         image_message.image[image_message.cnt++] = 0;
                     }
                 }
-                if (image_message.cnt >= 399) {
+                if (image_message.cnt >= 400) {
                     shared_memory.application_queue.push(image_message);
                     image_message.cnt = 0;
                     if (status_message.state != 2) {
@@ -141,6 +141,7 @@ void WeFaxRx::on_message(const Message* const message) {
 }
 
 void WeFaxRx::configure(const WeFaxRxConfigureMessage& message) {
+    __atomic_store_n(&configured, false, __ATOMIC_RELEASE);
     constexpr size_t decim_0_input_fs = baseband_fs;
     constexpr size_t decim_0_output_fs = decim_0_input_fs / decim_0.decimation_factor;
 
@@ -166,8 +167,10 @@ void WeFaxRx::configure(const WeFaxRxConfigureMessage& message) {
     lpm = message.lpm;
     ioc_mode = message.ioc;
 
+    cnt = 0;
+    image_message.cnt = 0;
     update_params();
-    configured = true;
+    __atomic_store_n(&configured, true, __ATOMIC_RELEASE);
 }
 
 void WeFaxRx::capture_config(const CaptureConfigMessage& message) {

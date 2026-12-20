@@ -234,6 +234,28 @@ class WfmStereoDecoder {
             phase += kNomInc + static_cast<uint32_t>(static_cast<int32_t>(kPllKp * err1 + freq));
             dst[i + 1] = static_cast<int16_t>((s_in1 * static_cast<int32_t>(lut16[(idx1 << 1) & 255])) >> 15);
         }
+        if (n & 1U) {
+            const size_t i = n - 1;
+            const int32_t s_in = src[i];
+            const float xf = static_cast<float>(s_in) * kScaleIn;
+            const float p = kBpfB0 * (xf - x2) - kBpfA1 * y1 - kBpfA2 * y2;
+            x2 = x1;
+            x1 = xf;
+            y2 = y1;
+            y1 = p;
+
+            const uint32_t idx = phase >> 24;
+            idx_buf[i] = static_cast<uint8_t>(idx);
+            const float s19 = lut[idx];
+            const float c19 = lut[(idx + 64) & 255];
+
+            const float err = p * c19;
+            coh_acc += p * s19;
+            pwr_acc += p * p;
+            freq += kPllKi * err;
+            phase += kNomInc + static_cast<uint32_t>(static_cast<int32_t>(kPllKp * err + freq));
+            dst[i] = static_cast<int16_t>((s_in * static_cast<int32_t>(lut16[(idx << 1) & 255])) >> 15);
+        }
 
         if (freq > kPllMaxDf) {
             freq = kPllMaxDf;
@@ -501,7 +523,7 @@ class WidebandFMAudio : public BasebandProcessor {
     size_t spectrum_interval_samples = 0;
     size_t spectrum_samples = 0;
 
-    bool configured{false};
+    std::atomic<bool> configured{false};
 
     /* NB: Threads should be the last members in the class definition. */
     BasebandThread baseband_thread{baseband_fs, this, baseband::Direction::Receive};

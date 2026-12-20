@@ -66,12 +66,12 @@ ReplayProcessor::ReplayProcessor() {
 
     channel_spectrum.set_decimation_factor(1);
 
-    configured = false;
+    configured.store(false, std::memory_order_release);
     baseband_thread.start();
 }
 
 void ReplayProcessor::execute(const buffer_c8_t& buffer) {
-    if (!configured || !stream) {
+    if (!configured.load(std::memory_order_acquire) || !stream) {
         std::fill_n(buffer.p, buffer.count, complex8_t{});
         return;
     }
@@ -190,14 +190,14 @@ void ReplayProcessor::on_message(const Message* const message) {
             break;
 
         case Message::ID::ReplayConfig:
-            configured = false;
+            configured.store(false, std::memory_order_release);
             bytes_read = 0;
             replay_config(*reinterpret_cast<const ReplayConfigMessage*>(message));
             break;
 
         // App has prefilled the buffers, we're ready to go now
         case Message::ID::FIFOData:
-            configured = schedule.valid() && stream && (!input_is_c8 || schedule.total_factor == 1);
+            configured.store(schedule.valid() && stream && (!input_is_c8 || schedule.total_factor == 1), std::memory_order_release);
             break;
 
         default:
@@ -206,7 +206,7 @@ void ReplayProcessor::on_message(const Message* const message) {
 }
 
 void ReplayProcessor::sample_rate_config(const SampleRateConfigMessage& message) {
-    configured = false;
+    configured.store(false, std::memory_order_release);
     reset_spectrum_capture();
     schedule = replay::for_total(message.sample_rate, toUType(message.oversample_rate));
     if (!schedule.valid()) return;

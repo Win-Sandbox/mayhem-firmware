@@ -33,6 +33,7 @@
 #include "replay_schedule.hpp"
 
 #include <array>
+#include <atomic>
 #include <memory>
 
 class ReplayProcessor : public BasebandProcessor {
@@ -64,7 +65,7 @@ class ReplayProcessor : public BasebandProcessor {
     uint16_t spectrum_capture_remaining{0};
     uint16_t spectrum_capture_credit{0};
 
-    bool configured{false};
+    std::atomic<bool> configured{false};
     uint32_t bytes_read{0};
 
     void reset_spectrum_capture();

@@ -27,15 +27,18 @@
 #include "baseband_thread.hpp"
 #include "portapack_shared_memory.hpp"
 
+#include <atomic>
+
 class SigGenProcessor : public BasebandProcessor {
    public:
     void execute(const buffer_c8_t& buffer) override;
     void on_message(const Message* const msg) override;
 
    private:
-    bool configured{false};
+    std::atomic<bool> configured{false};
 
-    uint32_t tone_delta{0}, fm_delta{}, tone_phase{0};
+    std::atomic<uint32_t> tone_delta{0};
+    uint32_t fm_delta{}, tone_phase{0};
     uint8_t tone_shape{}, modulation{};
     uint32_t sample_count{0};
     bool auto_off{};

@@ -77,7 +77,7 @@ inline std::array<uint8_t, 3> color_order_for_mode(const sstv_mode& mode) {
 }  // namespace
 
 void SSTVRXProcessor::execute(const buffer_c8_t& buffer) {
-    if (!configured) {
+    if (!__atomic_load_n(&configured, __ATOMIC_ACQUIRE)) {
         // Just return silently if not configured
         return;
     }
@@ -717,15 +717,18 @@ void SSTVRXProcessor::on_message(const Message* const msg) {
 
         case Message::ID::SSTVRXPhaseSlant: {
             const auto message = *reinterpret_cast<const SSTVRXPhaseSlantMessage*>(msg);
+            chSysLock();
             phase_offset = message.phase;
             slant_rate = message.slant;
             // Convert slant from 0.1% units to a multiplier
             // slant_rate of +10 = +1% faster = multiply by 1.01
             slant_factor = 1.0f + (slant_rate / 1000.0f);
+            chSysUnlock();
             break;
         }
 
         case Message::ID::SSTVRXConfigure: {
+            __atomic_store_n(&configured, false, __ATOMIC_RELEASE);
             const auto message = *reinterpret_cast<const SSTVRXConfigureMessage*>(msg);
             modulation = (message.modulation <= SSTV_MOD_LSB) ? static_cast<sstv_modulation>(message.modulation) : SSTV_MOD_FM;
 
@@ -743,7 +746,6 @@ void SSTVRXProcessor::on_message(const Message* const msg) {
             audio_rate = static_cast<float>(channel_filter_output_fs);
 
             if (!set_mode(find_mode_by_vis_code(message.code))) {
-                configured = false;
                 SSTVRXProgressMessage error_msg{0xFFFF, 0};
                 shared_memory.application_queue.push(error_msg);
                 break;
@@ -785,7 +787,7 @@ void SSTVRXProcessor::on_message(const Message* const msg) {
             // Without a VIS seen, two syncs in a row start the picture
             restart_image(true);
             shared_memory.bb_data.data[sstv_chunk_flag_index] = 0;
-            configured = true;
+            __atomic_store_n(&configured, true, __ATOMIC_RELEASE);
             break;
         }
 

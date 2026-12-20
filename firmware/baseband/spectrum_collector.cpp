@@ -53,13 +53,13 @@ void SpectrumCollector::set_state(const SpectrumStreamingConfigMessage& message)
 }
 
 void SpectrumCollector::start() {
-    streaming = true;
+    streaming.store(true, std::memory_order_release);
     ChannelSpectrumConfigMessage message{&fifo};
     shared_memory.application_queue.push(message);
 }
 
 void SpectrumCollector::stop() {
-    streaming = false;
+    streaming.store(false, std::memory_order_release);
     fifo.reset_in();
 }
 
@@ -98,14 +98,16 @@ void SpectrumCollector::set_filter(
     const int32_t filter_low_frequency,
     const int32_t filter_high_frequency,
     const int32_t filter_transition) {
+    chSysLock();
     channel_filter_low_frequency = filter_low_frequency;
     channel_filter_high_frequency = filter_high_frequency;
     channel_filter_transition = filter_transition;
+    chSysUnlock();
 }
 
 void SpectrumCollector::post_message(const buffer_c16_t& data) {
     // Called from baseband processing thread.
-    if (streaming && !channel_spectrum_request_update) {
+    if (streaming.load(std::memory_order_acquire) && !channel_spectrum_request_update) {
         fft_swap(data, channel_spectrum);
         channel_spectrum_sampling_rate = data.sampling_rate;
         channel_spectrum_request_update = true;
@@ -143,16 +145,18 @@ static typename T::value_type spectrum_window_blackman_3(const T& s, const size_
 
 void SpectrumCollector::update() {
     // Called from idle thread (after EVT_MASK_SPECTRUM is flagged)
-    if (streaming && channel_spectrum_request_update) {
+    if (streaming.load(std::memory_order_acquire) && channel_spectrum_request_update) {
         /* Decimated buffer is full. Compute spectrum. */
         fft_c_preswapped(channel_spectrum, 0, 8);
 
         ChannelSpectrum spectrum;
+        chSysLock();
         spectrum.sampling_rate = channel_spectrum_sampling_rate;
         spectrum.channel_filter_offset = channel_filter_offset;
         spectrum.channel_filter_low_frequency = channel_filter_low_frequency;
         spectrum.channel_filter_high_frequency = channel_filter_high_frequency;
         spectrum.channel_filter_transition = channel_filter_transition;
+        chSysUnlock();
         for (size_t i = 0; i < spectrum.db.size(); i++) {
             const auto corrected_sample = spectrum_window_hamming_3(channel_spectrum, i);
             const auto mag2 = magnitude_squared(corrected_sample * (1.0f / 32768.0f));

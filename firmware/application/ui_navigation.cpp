@@ -83,9 +83,6 @@
 #include "core_control.hpp"
 #ifdef H4_SD_RX
 #include "baseband_api.hpp"
-#include "crc.hpp"
-#include "image_read.hpp"
-#include "sd_rx_images.hpp"
 #endif
 #include "file.hpp"
 #include "file_reader.hpp"
@@ -108,47 +105,88 @@ namespace pmem = portapack::persistent_memory;
 namespace ui {
 
 #ifdef H4_SD_RX
-// Only single-image receivers may use this path. They start synchronously
-// in their constructors, before an external app can take ownership of M4 RAM.
-static bool prepare_rx(const char16_t* path, size_t size, uint32_t checksum) {
-    constexpr auto ram = portapack::memory::map::m4_code;
-    if (baseband::is_image_running() || !size || size > ram.size())
-        return false;
+static std::unique_ptr<View> sd_baseband_unavailable_modal(NavigationView& nav) {
+    return std::make_unique<ModalMessageView>(nav, "Baseband unavailable", "Check SD card and copy\nthe matching BASEBAND\nfolder. Then try again.", INFO, nullptr);
+}
 
-    File file;
-    if (file.open(path) || file.size() != size)
+static bool sd_basebands_ready(const portapack::spi_flash::image_tag_t* tags, size_t count) {
+    if (baseband::is_image_running())
         return false;
-
-    auto* data = reinterpret_cast<uint8_t*>(ram.base());
     m4_set_bundled_reloader(nullptr);
-    if (!read_image_exact(file, data, size))
-        return false;
-
-    CRC<32, true, true> crc{0x04c11db7, 0xffffffff, 0xffffffff};
-    crc.process_bytes(data, size);
-    return crc.checksum() == checksum;
+    for (size_t i = 0; i < count; ++i) {
+        if (!m4_sd_image_present(tags[i]))
+            return false;
+    }
+    return true;
 }
 
 template <typename T>
-static std::unique_ptr<View> launch_rx(NavigationView& nav, const char16_t* path, size_t size, uint32_t checksum) {
-    if (!prepare_rx(path, size, checksum))
-        return std::make_unique<ModalMessageView>(nav, "Receiver unavailable", "Check SD card and copy\nthe matching BASEBAND\nfolder. Then try again.", INFO, nullptr);
+static std::unique_ptr<View> launch_sd_app(NavigationView& nav, portapack::spi_flash::image_tag_t tag) {
+    if (!m4_prepare_sd_image(tag))
+        return sd_baseband_unavailable_modal(nav);
     return std::make_unique<T>(nav);
 }
 
+template <typename T, size_t N>
+static std::unique_ptr<View> launch_sd_multi_app(NavigationView& nav, const portapack::spi_flash::image_tag_t (&tags)[N]) {
+    if (!sd_basebands_ready(tags, N))
+        return sd_baseband_unavailable_modal(nav);
+    return std::make_unique<T>(nav);
+}
+
+#define H4_SD_SINGLE_APP_FACTORY(ViewType, Tag)                                       \
+    template <>                                                                       \
+    std::unique_ptr<View> ViewFactory<ViewType>::produce(NavigationView& nav) const { \
+        return launch_sd_app<ViewType>(nav, portapack::spi_flash::Tag);               \
+    }
+
+H4_SD_SINGLE_APP_FACTORY(CaptureAppView, image_tag_capture)
+H4_SD_SINGLE_APP_FACTORY(PlaylistView, image_tag_replay)
+H4_SD_SINGLE_APP_FACTORY(GlassView, image_tag_wideband_spectrum)
+H4_SD_SINGLE_APP_FACTORY(BLERxView, image_tag_btle_rx)
+H4_SD_SINGLE_APP_FACTORY(POCSAGAppView, image_tag_pocsag2)
+H4_SD_SINGLE_APP_FACTORY(SondeView, image_tag_sonde)
+H4_SD_SINGLE_APP_FACTORY(SearchView, image_tag_wideband_spectrum)
+H4_SD_SINGLE_APP_FACTORY(SubGhzDView, image_tag_subghzd)
+H4_SD_SINGLE_APP_FACTORY(WeatherView, image_tag_weather)
+H4_SD_SINGLE_APP_FACTORY(BLETxView, image_tag_btle_tx)
+H4_SD_SINGLE_APP_FACTORY(EncodersView, image_tag_ook)
+H4_SD_SINGLE_APP_FACTORY(RDSView, image_tag_rds)
+H4_SD_SINGLE_APP_FACTORY(TouchTunesView, image_tag_ook)
+#undef H4_SD_SINGLE_APP_FACTORY
+
 template <>
-std::unique_ptr<View> ViewFactory<WeatherView>::produce(NavigationView& nav) const {
-    return launch_rx<WeatherView>(nav, u"BASEBAND/PWTH.bin", SD_RX_PWTH_SIZE, SD_RX_PWTH_CRC);
+std::unique_ptr<View> ViewFactory<AnalogAudioView>::produce(NavigationView& nav) const {
+    static constexpr portapack::spi_flash::image_tag_t tags[] = {
+        portapack::spi_flash::image_tag_wideband_spectrum,
+        portapack::spi_flash::image_tag_am_audio,
+        portapack::spi_flash::image_tag_nfm_audio,
+        portapack::spi_flash::image_tag_wfm_audio,
+    };
+    return launch_sd_multi_app<AnalogAudioView>(nav, tags);
 }
 
 template <>
-std::unique_ptr<View> ViewFactory<SondeView>::produce(NavigationView& nav) const {
-    return launch_rx<SondeView>(nav, u"BASEBAND/PSON.bin", SD_RX_PSON_SIZE, SD_RX_PSON_CRC);
+std::unique_ptr<View> ViewFactory<ReconView>::produce(NavigationView& nav) const {
+    static constexpr portapack::spi_flash::image_tag_t tags[] = {
+        portapack::spi_flash::image_tag_am_audio,
+        portapack::spi_flash::image_tag_nfm_audio,
+        portapack::spi_flash::image_tag_wfm_audio,
+        portapack::spi_flash::image_tag_capture,
+        portapack::spi_flash::image_tag_replay,
+    };
+    return launch_sd_multi_app<ReconView>(nav, tags);
 }
 
 template <>
-std::unique_ptr<View> ViewFactory<SubGhzDView>::produce(NavigationView& nav) const {
-    return launch_rx<SubGhzDView>(nav, u"BASEBAND/PSGD.bin", SD_RX_PSGD_SIZE, SD_RX_PSGD_CRC);
+std::unique_ptr<View> ViewFactory<MicTXView>::produce(NavigationView& nav) const {
+    static constexpr portapack::spi_flash::image_tag_t tags[] = {
+        portapack::spi_flash::image_tag_mic_tx,
+        portapack::spi_flash::image_tag_am_audio,
+        portapack::spi_flash::image_tag_nfm_audio,
+        portapack::spi_flash::image_tag_wfm_audio,
+    };
+    return launch_sd_multi_app<MicTXView>(nav, tags);
 }
 #endif
 
@@ -1124,6 +1162,7 @@ void NavigationView::home(bool trigger_update) {
         pop(false);
     }
 
+    m4_set_bundled_reloader(nullptr);
     if (trigger_update) update_view();
 }
 
@@ -1243,6 +1282,7 @@ void add_apps(NavigationView& nav, BtnGridView& grid, app_location_t loc) {
             grid.add_item({app.displayName, app_icon_color(app.iconColor), app.icon,
                            [&nav, &app]() {
                             i2cdev::I2CDevManager::set_autoscan_interval(0); //if i navigate away from any menu, turn off autoscan
+                            m4_set_bundled_reloader(nullptr);
                             nav.push_view(app.viewFactory->produce(nav)); }},
                           true);
         }

@@ -77,7 +77,7 @@ add_subdirectory(test)
 
 add_dependencies(application.elf libopencm3_hackrf_usb)
 
-option(H4_SD_RX "Load Weather, Sonde and SubGhzD M4 images from the SD card" OFF)
+option(H4_SD_RX "Load non-critical M4 baseband images from the SD card (keeps HRF1 and PFUT in SPI flash)" OFF)
 set(SPI_BASEBAND ${baseband_BINARY_DIR}/baseband.img)
 if(FLASH_TIER EQUAL 0 AND NOT BOARD STREQUAL "PRALINE")
     set(SPI_BASEBAND ${CMAKE_CURRENT_BINARY_DIR}/packed_baseband.img)

@@ -382,7 +382,12 @@ bool valid_standalone_metadata(uint32_t version, const uint8_t (&name)[16], app_
         (entry & ~uintptr_t{1}) >= app_address + app_size)
         return false;
 
-    if (!app.seek(0) || !read_image_exact(app, reinterpret_cast<void*>(app_address), app_size))
+    if (!app.seek(0))
+        return false;
+    // Invalidate before writing m4_code so a partial read or checksum mismatch
+    // never leaves a stale M4 tag cached.
+    m4_invalidate_code_cache();
+    if (!read_image_exact(app, reinterpret_cast<void*>(app_address), app_size))
         return false;
     checksum = simple_checksum(app_address, app_size);
 
@@ -403,7 +408,7 @@ bool valid_standalone_metadata(uint32_t version, const uint8_t (&name)[16], app_
         bundled_offset = offset;
         bundled_size = baseband_size;
         bundled_checksum = baseband_checksum;
-        m4_set_bundled_reloader(reload_bundled_baseband);
+        m4_set_bundled_reloader(reload_bundled_baseband, application_information.m4_app_tag, baseband_size);
     } else {
         m4_set_bundled_reloader(nullptr);
         bundled_app_name.clear();

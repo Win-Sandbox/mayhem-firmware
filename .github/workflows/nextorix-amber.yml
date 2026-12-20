@@ -162,9 +162,58 @@ jobs:
           cp sdcard/WATERFALLS/nextorix_amber.txt h4/WATERFALLS/
           if [[ "${{ matrix.revision }}" == sd ]]; then
             cp -r build/firmware/sdcard/BASEBAND h4/
-            for tag in PWTH PSON PSGD; do
-              cmp "build/firmware/baseband/$tag.bin" "h4/BASEBAND/$tag.bin"
-            done
+            python3 - <<'PY'
+          import struct, sys
+          from pathlib import Path
+          fw = Path('build/firmware')
+          bb = fw / 'baseband'
+          sd = Path('h4/BASEBAND')
+          sd_bins = sorted(p.stem for p in sd.glob('*.bin'))
+          expected_sd = sorted([
+              'PAFT', 'PAMA', 'PBTR', 'PBTT', 'PCAP', 'PFSK', 'PMTX', 'PNFM',
+              'POOK', 'PPO2', 'PRDS', 'PREP', 'PSGD', 'PSON', 'PSPE', 'PWFM', 'PWTH',
+          ])
+          if sd_bins != expected_sd:
+              sys.exit(f'SD baseband mismatch: got {sd_bins}, expected {expected_sd}')
+          sizes = {}
+          for tag in sd_bins:
+              raw = (bb / f'{tag}.bin').read_bytes()
+              if raw != (sd / f'{tag}.bin').read_bytes():
+                  sys.exit(f'Mismatched SD baseband bytes for {tag}')
+              sizes[tag] = len(raw)
+          # Ensure packed_baseband.img retains only HRF1 and PFUT in SD mode.
+          packed = (fw / 'packed_baseband.img').read_bytes()
+          kept = []
+          off = 0
+          while off + 8 <= len(packed):
+              tag, length = struct.unpack_from('<4sI', packed, off)
+              if tag == bytes(4):
+                  break
+              kept.append(tag.decode())
+              off += 12 + length
+          if sorted(kept) != ['HRF1', 'PFUT']:
+              sys.exit(f'Unexpected SPI-resident tags in SD build: {kept}')
+          # Verify every multi-tag external .ppma bundles a baseband >= every SD tag it calls.
+          multi_reqs = {
+              'battleship': ['PFSK'],
+              'bht_tx': ['POOK'],
+              'fileshare': ['PFSK'],
+              'fmradio': ['PAMA', 'PNFM'],
+              'kiss_tnc': ['PAFT'],
+              'level': ['PAMA', 'PNFM', 'PCAP'],
+              'scanner': ['PAMA', 'PNFM'],
+              'subghz_chat': ['PFSK'],
+              'tpmstx': ['PFSK'],
+          }
+          for stem, reqs in multi_reqs.items():
+              data = (fw / 'application' / f'{stem}.ppma').read_bytes()
+              _, offset = struct.unpack_from('<4sI', data, 76)
+              bundled_len = len(data) - 4 - offset
+              for req in reqs:
+                  if sizes[req] > bundled_len:
+                      sys.exit(f'{stem}.ppma bundled M4 ({bundled_len} B) < SD {req} ({sizes[req]} B)')
+          print(f'Verified {len(sd_bins)} SD basebands, kept {kept}, and all {len(multi_reqs)} multi-tag PPMA bounds')
+          PY
           fi
           cd h4
           sha256sum */* > SHA256SUMS

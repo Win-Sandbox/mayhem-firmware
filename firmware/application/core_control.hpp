@@ -31,9 +31,19 @@ bool m4_init(const portapack::spi_flash::image_tag_t image_tag, const portapack:
 void m4_init_prepared(const uint32_t m4_code, const bool full_reset);
 
 // Registers how to re-copy the external app's bundled baseband into m4_code (marks it as loaded).
-void m4_set_bundled_reloader(bool (*reload)());
+void m4_set_bundled_reloader(
+    bool (*reload)(),
+    portapack::spi_flash::image_tag_t tag = portapack::spi_flash::image_tag_none,
+    size_t max_m4_size = 0);
+bool m4_has_bundled();
+// Invalidates cached M4 code state before external code overwrites m4_code directly.
+void m4_invalidate_code_cache();
 // Re-copies the bundled baseband only if another image has overwritten it since.
 void m4_restore_bundled();
+#ifdef H4_SD_RX
+bool m4_sd_image_present(const portapack::spi_flash::image_tag_t image_tag);
+bool m4_prepare_sd_image(const portapack::spi_flash::image_tag_t image_tag);
+#endif
 void m4_request_shutdown();
 
 void m0_halt();

@@ -984,6 +984,21 @@ set(MODE_CPPSRC
 )
 DeclareTargets(PLTE lte_rx)
 
+### UAT 978 RX
+
+set(MODE_CPPSRC
+	proc_uat_rx.cpp
+	uat_decoder.cpp
+)
+DeclareTargets(PUAT uat_rx)
+
+### SELCAL RX
+
+set(MODE_CPPSRC
+	proc_selcal_rx.cpp
+)
+DeclareTargets(PSCL selcal_rx)
+
 
 set(MODE_CPPSRC
 	sd_over_usb/proc_sd_over_usb.cpp

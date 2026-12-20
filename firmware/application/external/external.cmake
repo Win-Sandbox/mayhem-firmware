@@ -474,6 +474,15 @@ set(EXTCPPSRC
 	#lte_rx
 	external/lte_rx/main.cpp
 	external/lte_rx/ui_lte_rx.cpp
+
+	#uat_rx
+	external/uat_rx/main.cpp
+	external/uat_rx/ui_uat_rx.cpp
+	external/uat_rx/uat_frame.cpp
+
+	#selcal_rx
+	external/selcal_rx/main.cpp
+	external/selcal_rx/ui_selcal_rx.cpp
 )
 
 set(EXTAPPLIST
@@ -588,6 +597,8 @@ set(EXTAPPLIST
 	dab_rx
 	gsm_rx
 	lte_rx
+	uat_rx
+	selcal_rx
 )
 
 

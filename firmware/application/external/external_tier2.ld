@@ -125,6 +125,8 @@ MEMORY
     ram_external_app_dab_rx                (rwx) : org = 0xAE140000, len = 32k
     ram_external_app_gsm_rx                (rwx) : org = 0xAE150000, len = 32k
     ram_external_app_lte_rx                (rwx) : org = 0xAE160000, len = 32k
+    ram_external_app_selcal_rx             (rwx) : org = 0xAE170000, len = 32k
+    ram_external_app_uat_rx                (rwx) : org = 0xAE180000, len = 32k
 }
 
 SECTIONS
@@ -740,4 +742,16 @@ SECTIONS
         KEEP(*(.external_app.app_lte_rx.application_information));
         */external/lte_rx/*(*ui*external_app*lte_rx*);
     } > ram_external_app_lte_rx
+
+    .external_app_selcal_rx : ALIGN(4) SUBALIGN(4)
+    {
+        KEEP(*(.external_app.app_selcal_rx.application_information));
+        */external/selcal_rx/*(*ui*external_app*selcal_rx*);
+    } > ram_external_app_selcal_rx
+
+    .external_app_uat_rx : ALIGN(4) SUBALIGN(4)
+    {
+        KEEP(*(.external_app.app_uat_rx.application_information));
+        */external/uat_rx/*(*ui*external_app*uat_rx*);
+    } > ram_external_app_uat_rx
 }

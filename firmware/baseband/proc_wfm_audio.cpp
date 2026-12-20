@@ -287,17 +287,20 @@ void WidebandFMAudio::execute(const buffer_c8_t& buffer) {
         }
 
         switch (audio_spectrum_state) {
-            case FEED:
-                // Convert audio to "complex" just so the FFT can be done :/
-                for (size_t i = 0; i < 64; i++) {
-                    complex_audio[i] = {(int16_t)(work_audio_buffer.p[i] / 32), (int16_t)0};
+            case FEED: {
+                // Convert only the valid audio_2fs samples (64 for WFM, 16 for WFMAM)
+                // so WFMAM never feeds stale tail samples into the spectrum FFT.
+                const size_t n = (audio_2fs.count < complex_audio.size()) ? audio_2fs.count : complex_audio.size();
+                for (size_t i = 0; i < n; i++) {
+                    complex_audio[i] = {static_cast<int16_t>(audio_2fs.p[i] >> 5), static_cast<int16_t>(0)};
                 }
                 audio_spectrum_decimator.feed(
-                    complex_audio_buffer,
+                    buffer_c16_t{complex_audio.data(), n, audio_2fs.sampling_rate},
                     [this](const buffer_c16_t& data) {
                         this->post_message(data);
                     });
                 break;
+            }
             case FFT:
                 // Spread the FFT workload in time to avoid making the audio skip
                 // "8" comes from the log2() of the size of audio_spectrum: log2(256) = 8

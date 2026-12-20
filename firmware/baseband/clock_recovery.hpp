@@ -79,8 +79,8 @@ class LinearErrorFilter {
     }
 
    private:
-    const float filter_alpha;
-    const float error_weight;
+    float filter_alpha;
+    float error_weight;
     float error_filtered{0.0f};
 };
 
@@ -131,7 +131,7 @@ class ClockRecovery {
         const float symbol_rate,
         ErrorFilter error_filter) {
         resampler.configure(sampling_rate, symbol_rate * timing_error_detector.samples_per_symbol);
-        error_filter = error_filter;
+        this->error_filter = error_filter;
     }
 
     void operator()(

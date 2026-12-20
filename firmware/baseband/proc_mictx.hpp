@@ -45,10 +45,10 @@ class MicTXProcessor : public BasebandProcessor {
 
     bool configured{false};
 
-    int16_t audio_data[64];
+    int16_t audio_data[64]{};
     buffer_s16_t audio_buffer{
         audio_data,
-        sizeof(int16_t) * 64};
+        64};
 
     AudioInput audio_input{};
     // ToneGen tone_gen { };   moved to  dsp_modulate.cpp

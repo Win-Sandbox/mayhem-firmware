@@ -738,7 +738,7 @@ buffer_s16_t FIR64AndDecimateBy2Real::execute(
                 t = __SMLAD(zp[j + 2], tp[j + 2], t);
                 t = __SMLAD(zp[j + 3], tp[j + 3], t);
             }
-            *(out_p++) = static_cast<int16_t>(t >> 16);
+            *(out_p++) = static_cast<int16_t>(__SSAT((t + (1 << 15)) >> 16, 16));
         }
         dst_p = out_p;
 
@@ -865,7 +865,7 @@ buffer_s16_t DecimateBy2CIC4Real::execute(
         const int32_t x0 = *(src_p++);
         const int32_t x1 = *(src_p++);
         const int32_t t = s2 + (s3 << 2) + s4 * 6 + (x0 << 2) + x1;
-        *(dst_p++) = static_cast<int16_t>(t >> 4);
+        *(dst_p++) = static_cast<int16_t>((t + 8) >> 4);
         s2 = s4;
         s3 = x0;
         s4 = x1;

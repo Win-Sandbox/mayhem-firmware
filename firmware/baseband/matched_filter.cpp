@@ -37,6 +37,7 @@ void MatchedFilter::configure(
     taps_reversed_ = std::make_unique<taps_t>(taps_count);
     taps_count_ = taps_count;
     decimation_factor_ = decimation_factor;
+    decimation_phase = 0;
     output = 0;
     std::reverse_copy(&taps[0], &taps[taps_count], &taps_reversed_[0]);
 }
@@ -68,8 +69,8 @@ bool MatchedFilter::execute_once(
         const auto i_n = si_tr - sr_ti;
         const auto i_p = si_tr + sr_ti;
 
-        const auto mag_n = std::sqrt(r_n * r_n + i_n * i_n);
-        const auto mag_p = std::sqrt(r_p * r_p + i_p * i_p);
+        const auto mag_n = __builtin_sqrtf(r_n * r_n + i_n * i_n);
+        const auto mag_p = __builtin_sqrtf(r_p * r_p + i_p * i_p);
         const auto diff = mag_p - mag_n;
         output = diff;
 

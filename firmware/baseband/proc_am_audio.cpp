@@ -100,7 +100,26 @@ void NarrowbandAMAudio::execute(const buffer_c8_t& buffer) {
         if (level_dbfs < threshold_dbfs) {
             for (size_t i = 0; i < audio.count; i++)
                 audio.p[i] = 0.0f;
+            am_dc_x1_ = 0.0f;
+            am_dc_y1_ = 0.0f;
         }
+    }
+
+    // AM envelope detection (DSB) contains the unipolar carrier DC offset.
+    // Remove carrier DC before compression so the compressor tracks voice
+    // modulation rather than carrier strength (~10 Hz 1-pole HPF at 12 kHz).
+    if (modulation_ssb == static_cast<int8_t>(AMConfigureMessage::Modulation::DSB)) {
+        float x1 = am_dc_x1_;
+        float y1 = am_dc_y1_;
+        for (size_t i = 0; i < audio.count; i++) {
+            const float x0 = audio.p[i];
+            const float y0 = x0 - x1 + 0.995f * y1;
+            x1 = x0;
+            y1 = y0;
+            audio.p[i] = y0;
+        }
+        am_dc_x1_ = x1;
+        am_dc_y1_ = y1;
     }
 
     audio_compressor.execute_in_place(audio);
@@ -195,6 +214,8 @@ void NarrowbandAMAudio::configure(const AMConfigureMessage& message) {
     channel_filter_transition = message.channel_filter.transition_normalized * channel_filter_input_fs;
 
     modulation_ssb = (int)message.modulation;  // now sending by message , 3 types of AM demod :   enum class Modulation : int32_t {DSB = 0, SSB = 1, SSB_FM = 2}
+    am_dc_x1_ = 0.0f;
+    am_dc_y1_ = 0.0f;
     spectrum_decimation_factor = 2 * message.channel_spectrum_decimation_factor;
     channel_spectrum.set_decimation_factor(1);
     spectrum_interval_samples =

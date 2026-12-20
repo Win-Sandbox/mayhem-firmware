@@ -70,7 +70,7 @@ void Modulator::set_gain_shiftbits_vumeter_beep(float new_audio_gain, uint8_t ne
     if (new_audio_shift_bits_s16 == 8) {                 // FM : we are in AK codec IC => for AM-SSB-DSB we were using >>2 fixed (wm boost ON) .
         audio_shift_bits_s16_AM_DSB_SSB = 2;             // AM-DSB-SSB: >>2(AK) fixed ,  >>0,1,2 (WM boost OFF)
     } else {
-        audio_shift_bits_s16_AM_DSB_SSB = (new_audio_shift_bits_s16 - 4);  // AM-DSB-SSB: >>0,1,2 (WM boost OFF), >>2,3 (WM boost ON)
+        audio_shift_bits_s16_AM_DSB_SSB = (new_audio_shift_bits_s16 >= 4) ? static_cast<uint8_t>(new_audio_shift_bits_s16 - 4) : 0;  // AM-DSB-SSB: >>0,1,2 (WM boost OFF), >>2,3 (WM boost ON)
     }
     play_beep = new_play_beep;
 }
@@ -114,6 +114,9 @@ void SSB::set_fs_div_factor(float new_bw_ssb) {
             fs_div_factor = 128;  // TXBW_ssb = 3khz = BW_cut_off LPF = fs/4 ; BW_HT fs Hilbert Transform (6khz=fs/2) ==> (12k=fs) Hilbert_fs = 1.536.000/12000= 128
             break;
     }
+    ssb_phase_ = 0;
+    last_re_ = 0;
+    last_im_ = 0;
 }
 
 // Called once per reconstructed component, before the existing C8 conversion.
@@ -140,13 +143,16 @@ void SSB::execute(const buffer_s16_t& audio, const buffer_c8_t& buffer, bool& co
 
     // No way to activate correctly  the roger beep in this option, Maybe not enough M4 CPU power , Let's  block roger beep in SSB  selection by now .
     int32_t sample = 0;
-    int8_t re = 0, im = 0;
+    int8_t re = last_re_, im = last_im_;
     const bool interpolate_x16 = fs_div_factor == 128;
+    const size_t period = static_cast<size_t>(fs_div_factor);
+    size_t phase_pos = interpolate_x16 ? 0 : ssb_phase_;
     std::array<dsp::interpolate::ComplexFIRInterpolate8::Sample, 16> reconstructed{};
 
     for (size_t counter = 0; counter < buffer.count; counter++) {
-        if (counter % fs_div_factor == 0) {  // Ex. TX bw_ssb 3khz =fs/4 Hilbert Transform sample rate,  128 =  1.536.000 hz  / 12.000 hz (fs H.T.)
-            float i = 0.0, q = 0.0;
+        const bool new_hilbert = interpolate_x16 ? ((counter & 127) == 0) : (phase_pos == 0);
+        if (new_hilbert) {  // Ex. TX bw_ssb 3khz =fs/4 Hilbert Transform sample rate,  128 =  1.536.000 hz  / 12.000 hz (fs H.T.)
+            float i = 0.0f, q = 0.0f;
 
             // over = 1.536.000/24khz = 64 . (Mic audio has fixed SR in audio_p buffer[]  = 24khz), but in tx mode , we are running Transceiver fs @tx = 1.536.000 Hz.
             sample = audio.p[counter / over] >> audio_shift_bits_s16_AM_DSB_SSB;  // originally fixed   >> 2, now >>2 for AK,   0,1,2,3 for WM (boost off)
@@ -163,8 +169,8 @@ void SSB::execute(const buffer_s16_t& audio, const buffer_c8_t& buffer, bool& co
         }
 
         // 3 kHz: sixteen reconstructed outputs per Hilbert input, each held 8
-        // times. 2 kHz retains its original update/hold cadence unchanged.
-        if (interpolate_x16 ? ((counter & 7) == 0) : (counter % fs_div_factor == 0)) {
+        // times. 2 kHz holds seamlessly across 2048-sample buffer boundaries.
+        if (interpolate_x16 ? ((counter & 7) == 0) : new_hilbert) {
             const auto& output = reconstructed[interpolate_x16 ? ((counter >> 3) & 15) : 0];
             float i = output.i;
             float q = output.q;
@@ -190,9 +196,11 @@ void SSB::execute(const buffer_s16_t& audio, const buffer_c8_t& buffer, bool& co
                     im = 0;
                     break;
             }
-            // re = q;
-            // im = i;
-            // break;
+        }
+
+        if (!interpolate_x16) {
+            if (++phase_pos >= period)
+                phase_pos = 0;
         }
 
         buffer.p[counter] = {re, im};
@@ -209,6 +217,9 @@ void SSB::execute(const buffer_s16_t& audio, const buffer_c8_t& buffer, bool& co
             power_acc = 0;
         }
     }
+    ssb_phase_ = phase_pos;
+    last_re_ = re;
+    last_im_ = im;
 }
 
 ///
@@ -226,18 +237,22 @@ void FM::set_tone_gen_configure(const uint32_t set_delta, const float set_tone_m
 }
 
 void FM::execute(const buffer_s16_t& audio, const buffer_c8_t& buffer, bool& configured_in, uint32_t& new_beep_index, uint32_t& new_beep_timer, TXProgressMessage& new_txprogress_message, AudioLevelReportMessage& new_level_message, uint32_t& new_power_acc_count, uint32_t& new_divider) {
-    int32_t sample = 0;
-    int8_t re, im;
+    int32_t base_sample = 0;
+    uint32_t abs_base = 0;
+    uint32_t cur_phase = phase;
+    const uint32_t cur_fm_delta = fm_delta;
 
     for (size_t counter = 0; counter < buffer.count; counter++) {
-        sample = audio.p[counter >> 6] >> audio_shift_bits_s16_FM;  // Orig. >>8 , 	sample = audio.p[counter / over] >> 8;   (not enough efficient running code, over = 1536000/240000= 64 )
-        sample *= audio_gain;                                       // Apply GAIN  Scale factor to the audio TX modulation.
-
+        int32_t cur_sample;
         if (play_beep) {
-            sample = apply_beep(sample, configured_in, new_beep_index, new_beep_timer, new_txprogress_message);  // Apply beep -if selected - atom ,sample by sample.
+            cur_sample = apply_beep(0, configured_in, new_beep_index, new_beep_timer, new_txprogress_message);  // Apply beep -if selected - atom ,sample by sample.
         } else {
+            if ((counter & 63) == 0) {
+                base_sample = static_cast<int32_t>((audio.p[counter >> 6] >> audio_shift_bits_s16_FM) * audio_gain);
+                abs_base = static_cast<uint32_t>((base_sample < 0) ? -base_sample : base_sample);
+            }
             // Update vu-meter bar in the LCD screen.
-            power_acc += (sample < 0) ? -sample : sample;  // Power average for UI vu-meter
+            power_acc += abs_base;  // Power average for UI vu-meter
 
             if (new_power_acc_count) {
                 new_power_acc_count--;
@@ -247,21 +262,19 @@ void FM::execute(const buffer_s16_t& audio, const buffer_c8_t& buffer, bool& con
                 shared_memory.application_queue.push(new_level_message);
                 power_acc = 0;
             }
-            // TODO: pending to optimize CPU running code.
-            // So far , we can not handle all 3 issues at the same time (vu-meter , CTCSS, beep).
-            sample = tone_gen.process(sample);  // Add selected Key_Tone or CTCSS subtone , atom function() , sample by sample.
+            cur_sample = tone_gen.process(base_sample);  // Add selected Key_Tone or CTCSS subtone , atom function() , sample by sample.
         }
 
-        delta = sample * fm_delta;  // Modulate FM
+        cur_phase += static_cast<uint32_t>(cur_sample) * cur_fm_delta;  // Modulate FM
+        const uint32_t cur_sphase = cur_phase >> 24;
 
-        phase += delta;
-        sphase = phase >> 24;
-
-        re = (sine_table_i8[(sphase + 64) & 255]);
-        im = (sine_table_i8[sphase]);
-
-        buffer.p[counter] = {re, im};
+        buffer.p[counter] = {
+            sine_table_i8[(cur_sphase + 64) & 255],
+            sine_table_i8[cur_sphase]};
     }
+    phase = cur_phase;
+    sphase = cur_phase >> 24;
+    sample = base_sample;
 }
 
 AM::AM() {

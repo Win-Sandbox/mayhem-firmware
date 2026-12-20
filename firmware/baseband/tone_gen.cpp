@@ -53,7 +53,7 @@ void ToneGen::configure(const uint32_t delta, const float tone_mix_weight) {
     delta_ = delta;
     tone_phase_ = 0;
     tone_mix_weight_ = tone_mix_weight;
-    input_mix_weight_ = 1.0 - tone_mix_weight;
+    input_mix_weight_ = 1.0f - tone_mix_weight;
 }
 
 int32_t ToneGen::process(const int32_t sample_in) {

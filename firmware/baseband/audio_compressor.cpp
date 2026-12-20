@@ -26,10 +26,11 @@ float GainComputer::operator()(const float x) const {
     const auto db = (abs_x < lin_floor) ? db_floor : log2_db_k * fast_log2(abs_x);
     const auto overshoot_db = db - threshold_db;
     if (knee_width_db > 0.0f) {
-        const auto w2 = knee_width_db / 2.0f;
+        const auto w2 = knee_width_db * 0.5f;
         const auto a = w2 / (knee_width_db * knee_width_db);
         const auto in_transition = (overshoot_db > -w2) && (overshoot_db < w2);
-        const auto rectified_overshoot = in_transition ? (a * std::pow(overshoot_db + w2, 2.0f)) : std::max(overshoot_db, 0.0f);
+        const auto t = overshoot_db + w2;
+        const auto rectified_overshoot = in_transition ? (a * t * t) : std::max(overshoot_db, 0.0f);
         return rectified_overshoot * slope;
     } else {
         const auto rectified_overshoot = std::max(overshoot_db, 0.0f);

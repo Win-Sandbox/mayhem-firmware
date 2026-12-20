@@ -75,11 +75,14 @@ float fast_log2(const float val) {
 }
 
 float fast_pow2(const float val) {
+    if (val <= -126.0f) {
+        return 0.0f;
+    }
     union {
         float f;
         uint32_t n;
     } u;
-    u.n = val * 8388608 + (0x3f800000 - 60801 * 8);
+    u.n = static_cast<uint32_t>(val * 8388608.0f + static_cast<float>(0x3f800000 - 60801 * 8));
     return u.f;
 }
 
@@ -100,6 +103,9 @@ float mag2_to_dbm_8bit_normalized(int8_t real, int8_t imag, float v_ref, float R
 
     // Step 2: Compute the magnitude squared (I^2 + Q^2)
     float mag2 = I * I + Q * Q;
+    if (mag2 <= 0.0f) {
+        return -128.0f;
+    }
 
     // Step 3: Convert the magnitude squared to actual power (in watts)
     float voltage_squared = mag2 * v_ref * v_ref;

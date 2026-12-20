@@ -107,11 +107,9 @@ void MicTXProcessor::execute(const buffer_c8_t& buffer) {
 }
 
 void MicTXProcessor::on_message(const Message* const msg) {
-    const AudioTXConfigMessage config_message = *reinterpret_cast<const AudioTXConfigMessage*>(msg);
-    const RequestSignalMessage request_message = *reinterpret_cast<const RequestSignalMessage*>(msg);
-
     switch (msg->id) {
         case Message::ID::AudioTXConfig: {
+            const auto& config_message = *reinterpret_cast<const AudioTXConfigMessage*>(msg);
             const MicTXStateLock lock{state_mutex.mutex};
             // Select from this message. WFM/NFM have all four mode flags clear.
             am_enabled = config_message.am_enabled;
@@ -127,8 +125,9 @@ void MicTXProcessor::on_message(const Message* const msg) {
             if (fm_enabled) {
                 dsp::modulate::FM* fm = new dsp::modulate::FM();
 
-                // Config fm_delta private var inside DSP modulate.cpp
-                fm->set_fm_delta(config_message.deviation_hz * (0xFFFFFFUL / baseband_fs));
+                // Config fm_delta private var inside DSP modulate.cpp (avoid ~8.5% integer truncation)
+                fm->set_fm_delta(static_cast<uint32_t>(
+                    (static_cast<uint64_t>(config_message.deviation_hz) * 0xFFFFFFULL + baseband_fs / 2) / baseband_fs));
 
                 // Config properly the private tone_gen function parameters inside DSP modulate.cpp
                 fm->set_tone_gen_configure(config_message.tone_key_delta, config_message.tone_key_mix_weight);
@@ -179,6 +178,7 @@ void MicTXProcessor::on_message(const Message* const msg) {
         }
 
         case Message::ID::RequestSignal: {
+            const auto& request_message = *reinterpret_cast<const RequestSignalMessage*>(msg);
             const MicTXStateLock lock{state_mutex.mutex};
             if (request_message.signal == RequestSignalMessage::Signal::RogerBeepRequest) {
                 beep_index = 0;

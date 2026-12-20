@@ -29,16 +29,12 @@ bool FMSquelch::execute(const buffer_f32_t& audio) {
         return true;
     }
 
-    // TODO: alloca temp buffer, assert audio.count
-    std::array<float, 32> squelch_energy_buffer;
-    const buffer_f32_t squelch_energy{squelch_energy_buffer.data(), audio.count};
-    non_audio_hpf.execute(audio, squelch_energy);
-
-    // "Non-audio" implies "noise" here. Find the loudest noise sample.
-    float non_audio_max_squared = 0;
-    for (size_t i = 0; i < squelch_energy.count; ++i) {
-        auto sample = squelch_energy.p[i];
-        float sample_squared = sample * sample;
+    // Filter directly without a fixed stack buffer so arbitrarily sized audio
+    // buffers cannot overflow the stack.
+    float non_audio_max_squared = 0.0f;
+    for (size_t i = 0; i < audio.count; ++i) {
+        const float sample = non_audio_hpf.execute_once(audio.p[i]);
+        const float sample_squared = sample * sample;
 
         if (sample_squared > non_audio_max_squared)
             non_audio_max_squared = sample_squared;
@@ -53,5 +49,5 @@ void FMSquelch::set_threshold(const float new_value) {
 }
 
 bool FMSquelch::enabled() const {
-    return threshold_squared > 0.0;
+    return threshold_squared > 0.0f;
 }

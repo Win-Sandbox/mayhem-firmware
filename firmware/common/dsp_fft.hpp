@@ -88,9 +88,11 @@ template <typename T, size_t N>
 void fft_swap_in_place(std::array<T, N>& data) {
     static_assert(power_of_two(N), "only defined for N == power of two");
 
-    for (size_t i = 0; i < N / 2; i++) {
+    for (size_t i = 0; i < N; i++) {
         const size_t i_rev = __RBIT(i) >> (32 - log_2(N));
-        std::swap(data[i], data[i_rev]);
+        if (i < i_rev) {
+            std::swap(data[i], data[i_rev]);
+        }
     }
 }
 

@@ -35,7 +35,7 @@ class GoertzelDetector {
 
    private:
     float coefficient{};
-    int16_t s[3]{0};
+    float s[3]{0.0f, 0.0f, 0.0f};
 };
 
 } /* namespace dsp */

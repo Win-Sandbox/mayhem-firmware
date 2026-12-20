@@ -61,6 +61,16 @@ class IIRBiquadFilter {
 
     void execute(const buffer_f32_t& buffer_in, const buffer_f32_t& buffer_out);
     void execute_in_place(const buffer_f32_t& buffer);
+    float execute_once(const float sample) {
+        x[0] = x[1];
+        x[1] = x[2];
+        x[2] = sample;
+
+        y[0] = y[1];
+        y[1] = y[2];
+        y[2] = config.b[0] * x[2] + config.b[1] * x[1] + config.b[2] * x[0] - config.a[1] * y[1] - config.a[2] * y[0];
+        return y[2];
+    }
 
    private:
     iir_biquad_config_t config;

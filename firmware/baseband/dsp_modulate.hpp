@@ -88,6 +88,9 @@ class SSB : public Modulator {
     dsp::interpolate::ComplexFIRInterpolate2 interpolator_x2{};
     float new_bw_ssb{3.0};
     int fs_div_factor{128};
+    size_t ssb_phase_{0};
+    int8_t last_re_{0};
+    int8_t last_im_{0};
 };
 
 ///

@@ -102,25 +102,28 @@ void NarrowbandFMAudio::execute(const buffer_c8_t& buffer) {
                 audio_ctcss.count,
                 audio_ctcss.sampling_rate});
 
-            // Zero-crossing detection
+            // Zero-crossing detection (stay in float32 and include crossings through 0.0f)
             for (size_t c = 0; c < audio_ctcss.count; c++) {
                 cur_sample = audio_f[c];
-                if (cur_sample * prev_sample < 0.0) {
+                if ((prev_sample <= 0.0f && cur_sample > 0.0f) ||
+                    (prev_sample >= 0.0f && cur_sample < 0.0f)) {
                     z_acc += z_timer;
                     z_timer = 1;
                     z_count++;
-                } else
+                } else {
                     z_timer++;
+                }
                 prev_sample = cur_sample;
             }
 
             z_filter_count++;
-            if ((z_filter_count >= Z_MIN_FILTER_COUNT) && (z_count >= Z_MIN_ZERO_CROSSINGS)) {
+            if ((z_filter_count >= Z_MIN_FILTER_COUNT) && (z_count >= Z_MIN_ZERO_CROSSINGS) && (z_acc > 0)) {
                 ctcss_message.value = (100 * 12000 / 2 * z_count) / z_acc;
                 shared_memory.application_queue.push(ctcss_message);
                 z_filter_count = 0;
                 z_count = 0;
                 z_acc = 0;
+                z_timer = 0;
             }
         }
     } else {
@@ -211,7 +214,7 @@ void NarrowbandFMAudio::configure(const NBFMConfigureMessage& message) {
     channel_spectrum.set_decimation_factor(1);
     spectrum_interval_samples =
         decim_0_output_fs / spectrum_rate_hz;
-    audio_output.configure(message.audio_hpf_config, message.audio_deemph_config, (float)message.squelch_level / 100.0);
+    audio_output.configure(message.audio_hpf_config, message.audio_deemph_config, static_cast<float>(message.squelch_level) / 100.0f);
 
     hpf.configure(audio_24k_hpf_30hz_config);
     ctcss_filter.configure(taps_64_lp_025_025.taps);
@@ -226,6 +229,7 @@ void NarrowbandFMAudio::ddc_config(const AudioDDCConfigMessage& message) {
 
 void NarrowbandFMAudio::pitch_rssi_config(const PitchRSSIConfigureMessage& message) {
     pitch_rssi_enabled = message.enabled;
+    audio_output.configure(!pitch_rssi_enabled);
     tone_delta = (message.rssi + 1000) * ((1ULL << 32) / 24000);
 }
 

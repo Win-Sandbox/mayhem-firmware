@@ -80,6 +80,8 @@ class NarrowbandAMAudio : public BasebandProcessor {
 
     // bool modulation_ssb = false;  // Origianlly we only had 2 AM demod types {DSB = 0, SSB = 1} , and we could handle it with bool var , 1 bit.
     int8_t modulation_ssb = 0;  // Now we have 3 AM demod types we will send now index integer  {DSB = 0, SSB = 1, SSB_FM = 2}
+    float am_dc_x1_{0.0f};
+    float am_dc_y1_{0.0f};
     dsp::demodulate::AM demod_am{};
     dsp::demodulate::SSB demod_ssb{};
     dsp::demodulate::SSB_FM demod_ssb_fm{};  // added for Wfax mode.

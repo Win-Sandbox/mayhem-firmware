@@ -52,35 +52,39 @@ void AudioOutput::write_unprocessed(const buffer_s16_t& audio) {
 
 void AudioOutput::apt_write(const buffer_s16_t& audio) {
     std::array<float, 32> audio_f;
-    for (size_t i = 0; i < audio.count; i++) {
-        cur = audio.p[i];
-        cur2 = cur * cur;
-        mag_am = sqrtf(prev2 + cur2 - (2 * prev * cur * cos_theta)) / sin_theta;
-        audio_f[i] = mag_am * ki;  // normalize.
-        prev = cur;
-        prev2 = cur2;
-    }
-    write(buffer_f32_t{audio_f.data(), audio.count, audio.sampling_rate});
+    apt_write(audio, audio_f);
 }
 
 void AudioOutput::apt_write(const buffer_s16_t& audio, std::array<float, 32>& audio_f) {
-    for (size_t i = 0; i < audio.count; i++) {
-        cur = audio.p[i];
-        cur2 = cur * cur;
-        mag_am = sqrtf(prev2 + cur2 - (2 * prev * cur * cos_theta)) / sin_theta;
-        audio_f[i] = mag_am * ki;  // normalize.
-        prev = cur;
-        prev2 = cur2;
+    const float inv_sin = 1.0f / sin_theta;
+    size_t offset = 0;
+    while (offset < audio.count) {
+        const size_t n = std::min<size_t>(audio.count - offset, audio_f.size());
+        for (size_t i = 0; i < n; i++) {
+            cur = audio.p[offset + i];
+            cur2 = cur * cur;
+            const float mag2 = prev2 + cur2 - (2.0f * prev * cur * cos_theta);
+            mag_am = (mag2 > 0.0f) ? (__builtin_sqrtf(mag2) * inv_sin) : 0.0f;
+            audio_f[i] = mag_am * ki;  // normalize.
+            prev = cur;
+            prev2 = cur2;
+        }
+        write(buffer_f32_t{audio_f.data(), n, audio.sampling_rate});
+        offset += n;
     }
-    write(buffer_f32_t{audio_f.data(), audio.count, audio.sampling_rate});
 }
 
 void AudioOutput::write(const buffer_s16_t& audio) {
     std::array<float, 32> audio_f;
-    for (size_t i = 0; i < audio.count; i++) {
-        audio_f[i] = audio.p[i] * ki;
+    size_t offset = 0;
+    while (offset < audio.count) {
+        const size_t n = std::min<size_t>(audio.count - offset, audio_f.size());
+        for (size_t i = 0; i < n; i++) {
+            audio_f[i] = audio.p[offset + i] * ki;
+        }
+        write(buffer_f32_t{audio_f.data(), n, audio.sampling_rate});
+        offset += n;
     }
-    write(buffer_f32_t{audio_f.data(), audio.count, audio.sampling_rate});
 }
 
 void AudioOutput::write(const buffer_f32_t& audio) {
@@ -131,15 +135,19 @@ void AudioOutput::write_stereo(
     }
 
     auto audio_buffer = audio::dma::tx_empty_buffer();
-    for (size_t i = 0; i < audio_buffer.count; i++) {
+    const size_t out_n = (audio_buffer.count < n) ? audio_buffer.count : n;
+    for (size_t i = 0; i < out_n; i++) {
         const float s = sum_f[i];
         const float d = diff_f[i] * stereo_blend;
         audio_buffer.p[i].left = __SSAT(static_cast<int32_t>((s + d) * k), 16);
         audio_buffer.p[i].right = __SSAT(static_cast<int32_t>((s - d) * k), 16);
     }
+    for (size_t i = out_n; i < audio_buffer.count; i++) {
+        audio_buffer.p[i].left = audio_buffer.p[i].right = 0;
+    }
     if (stream && audio_present) {
         // audio_buffer.p holds interleaved 16-bit {left, right} stereo PCM frames.
-        stream->write(audio_buffer.p, audio_buffer.count * sizeof(audio_buffer.p[0]));
+        stream->write(audio_buffer.p, out_n * sizeof(audio_buffer.p[0]));
     }
 
     feed_audio_stats(sum_buf);
@@ -184,8 +192,12 @@ void AudioOutput::fill_audio_buffer(const buffer_s16_t& audio, const bool send_t
 
 [[gnu::optimize("Os")]] void AudioOutput::fill_audio_buffer(const buffer_f32_t& audio, const bool send_to_fifo) {
     std::array<int16_t, 32> audio_int;
-    for (size_t i = 0; i < audio_int.size(); i++) {
+    const size_t count = (audio.count < audio_int.size()) ? audio.count : audio_int.size();
+    for (size_t i = 0; i < count; i++) {
         audio_int[i] = __SSAT(static_cast<int32_t>(audio.p[i] * k), 16);
+    }
+    for (size_t i = count; i < audio_int.size(); i++) {
+        audio_int[i] = 0;
     }
 
     size_t stream_count = 0;
@@ -205,13 +217,17 @@ void AudioOutput::fill_audio_buffer(const buffer_s16_t& audio, const bool send_t
                 prev_upsample_sample = cur;
             }
         }
-        stream_count = audio_int.size();
+        stream_count = count;
     } else {
         auto audio_buffer = audio::dma::tx_empty_buffer();
-        for (size_t i = 0; i < audio_buffer.count; i++) {
+        const size_t out_n = (audio_buffer.count < count) ? audio_buffer.count : count;
+        for (size_t i = 0; i < out_n; i++) {
             audio_buffer.p[i].left = audio_buffer.p[i].right = audio_int[i];
         }
-        stream_count = audio_buffer.count;
+        for (size_t i = out_n; i < audio_buffer.count; i++) {
+            audio_buffer.p[i].left = audio_buffer.p[i].right = 0;
+        }
+        stream_count = out_n;
     }
 
     if (stream && send_to_fifo) {

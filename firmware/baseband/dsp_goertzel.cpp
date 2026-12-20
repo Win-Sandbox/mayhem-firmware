@@ -30,24 +30,29 @@ namespace dsp {
 GoertzelDetector::GoertzelDetector(
     const float frequency,
     const uint32_t sample_rate) {
-    coefficient = 2.0 * sin_f32((2.0 * pi * frequency / sample_rate) - pi / 2.0);
+    // 2 * cos(2 * pi * f / fs) = 2 * sin(2 * pi * f / fs + pi / 2)
+    coefficient = 2.0f * sin_f32((2.0f * pi * frequency / static_cast<float>(sample_rate)) + (pi * 0.5f));
 }
 
 float GoertzelDetector::execute(
     const buffer_s16_t& src) {
     const size_t count = src.count;
+    float s0 = 0.0f;
+    float s1 = 0.0f;
+    float s2 = 0.0f;
 
     for (size_t i = 0; i < count; i++) {
-        s[2] = s[1];
-        s[1] = s[0];
-        s[0] = src.p[i] + coefficient * s[1] - s[2];
+        s2 = s1;
+        s1 = s0;
+        s0 = static_cast<float>(src.p[i]) + coefficient * s1 - s2;
     }
 
-    const uint32_t sq0 = s[0] * s[0];
-    const uint32_t sq1 = s[1] * s[1];
-    float magnitude = __builtin_sqrtf(sq0 + sq1 - s[0] * s[1] * coefficient);
+    s[0] = s0;
+    s[1] = s1;
+    s[2] = s2;
 
-    return magnitude;
+    const float power = s0 * s0 + s1 * s1 - s0 * s1 * coefficient;
+    return (power > 0.0f) ? __builtin_sqrtf(power) : 0.0f;
 }
 
 } /* namespace dsp */

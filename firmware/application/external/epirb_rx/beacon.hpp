@@ -351,24 +351,11 @@ class Beacon {
     }
 
     /**
-     * Single bit error correction to match BCH1 or BCH2 code
+     * Syndrome-based BCH error correction across full codeword (data + parity):
+     * BCH-1: bits 25..106 (82 bits, t=3), BCH-2: bits 107..144 (38 bits, t=2).
+     * Out-of-line in beacon.cpp to avoid duplicating code across TUs.
      */
-    void simpleCorrection(bool isBCH1) {
-        for (int i = (isBCH1 ? 25 : 107); i <= (isBCH1 ? 85 : 132); i++) {
-            flipBit(i);
-            if ((isBCH1 ? (computeBCH1() == bch1) : (computeBCH2() == bch2))) {
-                if (isBCH1) {
-                    computedBch1 = bch1;
-                    bch1Corrected = true;
-                } else {
-                    computedBch2 = bch2;
-                    bch2Corrected = true;
-                }
-                break;
-            }
-            flipBit(i);  // Restore bit value
-        }
-    }
+    void simpleCorrection(bool isBCH1);
 
     /**
      * Return the string representation of this beacon's type
@@ -579,7 +566,23 @@ class Beacon {
         hasAdditionalData = false;
         hasSerialNumber = false;
         if (protocolFlag) {
-            if (protocolCode == 0b011) {
+            if (protocolCode == 0b001) {
+                // USER_ELT: 7 chars of 6-bit Modified Baudot aircraft tail (bits 44..85)
+                char tail[8]{};
+                for (int c = 0; c < 7; ++c) {
+                    const char ch = BAUDOT_CODE[getBits(44 + c * 6, 49 + c * 6)];
+                    tail[c] = (ch == '\0') ? ' ' : ch;
+                }
+                int start = 0;
+                while (start < 7 && tail[start] == ' ') ++start;
+                int end = 7;
+                while (end > start && tail[end - 1] == ' ') --end;
+                if (end > start) {
+                    tail[end] = '\0';
+                    sprintf(additionalData, "TAIL:%s", tail + start);
+                    hasAdditionalData = true;
+                }
+            } else if (protocolCode == 0b011) {
                 uint8_t serialUserProtocol = getBits(40, 42);
                 hasAdditionalData = true;
                 switch (serialUserProtocol) {
@@ -651,8 +654,21 @@ class Beacon {
                 case 0b0011: {
                     hasAdditionalData = true;
                     hasSerialNumber = true;
-                    setSerialNumber(getBits(41, 64));
-                    strcpy(additionalData, ResourceManager::get_beacon_resource(LONG_ADDITIONAL_DATA_RESOURCE_START + 1));
+                    const uint32_t icao = static_cast<uint32_t>(getBits(41, 64));
+                    setSerialNumber(icao);
+                    sprintf(additionalData, "ICAO:%06lX", static_cast<unsigned long>(icao));
+                } break;
+                case 0b1001: {
+                    hasAdditionalData = true;
+                    const uint32_t dt_type = static_cast<uint32_t>(getBits(41, 42));
+                    const uint32_t dt_id = static_cast<uint32_t>(getBits(43, 66));
+                    sprintf(additionalData, "DT:%lu ID:%06lX", static_cast<unsigned long>(dt_type), static_cast<unsigned long>(dt_id));
+                } break;
+                case 0b1101: {
+                    hasAdditionalData = true;
+                    const uint32_t rls_id = static_cast<uint32_t>(getBits(43, 66));
+                    const uint32_t rlm_bits = static_cast<uint32_t>(getBits(109, 112));
+                    sprintf(additionalData, "RLS:%06lX RLM:%lu", static_cast<unsigned long>(rls_id), static_cast<unsigned long>(rlm_bits));
                 } break;
                 case 0b0100:
                 case 0b0110:
@@ -829,7 +845,7 @@ class Beacon {
 
         bch1 = getBits(86, 106);
         computedBch1 = computeBCH1();
-        // Try and correct single bit error on  BCH1 (bits 25-85)
+        // Syndrome-based error correction across full BCH1 codeword (bits 25-106)
         if (computedBch1 != bch1) {
             simpleCorrection(true);
         }
@@ -838,7 +854,7 @@ class Beacon {
         if (hasBch2) {
             bch2 = getBits(133, 144);
             computedBch2 = computeBCH2();
-            // Try and correct single bit error on  BCH2 (bits 107 - 132)
+            // Syndrome-based error correction across full BCH2 codeword (bits 107-144)
             if (computedBch2 != bch2) {
                 simpleCorrection(false);
             }

@@ -38,10 +38,10 @@ EPIRBProcessor::EPIRBProcessor() {
     // Configure the decimation filters for narrowband EPIRB signal
     decim_0.configure(taps_11k0_decim_0.taps);
     decim_1.configure(taps_11k0_decim_1.taps);
-    // Configure channel filter for audio filtering
+    // Configure channel filter for audio filtering (decimates 48 kHz -> 24 kHz)
     channel_filter.configure(taps_11k0_channel.taps, 2);
-    // Configure demodulation for audio output
-    demod.configure(SAMPLE_RATE, 5000);
+    // Configure demodulation for 24 kHz audio output
+    demod.configure(SAMPLE_RATE / 2, 5000);
     // Configure audio output (+squelch level)
     configure_audio();
 #ifdef SPECAN
@@ -215,9 +215,9 @@ void EPIRBProcessor::execute(const buffer_c8_t& buffer) {
                     bool phase_positive = (phase_delta >= 0.0f);
 
                     if (phase_positive != last_phase_positive) {
-                        // Phase jumped to the opposite direction of last jump
-                        last_phase_positive = phase_positive;
-                        bool cur_bit;
+                        // Phase jumped to the opposite direction of last jump.
+                        // Only commit last_phase_positive AFTER validating the transition!
+                        bool cur_bit = false;
                         // Phase change => how long since last change ?
                         if ((frame_sample_count >= (SAMPLES_PER_SYMBOL - SAMPLES_MARGIN)) && (frame_sample_count <= (SAMPLES_PER_SYMBOL + SAMPLES_MARGIN))) {
                             // Frame start
@@ -225,19 +225,27 @@ void EPIRBProcessor::execute(const buffer_c8_t& buffer) {
                                 // Symbol detection is made on falling edge
                                 cur_bit = true;
                             } else {
-                                // Ignore rising edge
+                                // Ignore rising edge without corrupting edge polarity
                                 continue;
                             }
                         } else if (sample_count > (SAMPLES_PER_SYMBOL * 2 + SAMPLES_MARGIN)) {
-                            // We missed something...
-                            // Let's keep same value for current bit
-                            cur_bit = last_bit;
+                            // Multi-bit gap: missed one or more transitions.
+                            // Emit filler bits only for genuinely skipped full bits (cap at 3),
+                            // then decode the current mid-bit edge directly from its polarity
+                            // (COSPAS-SARSAT Manchester: falling = 1, rising = 0).
+                            const uint32_t bit_periods = sample_count / SAMPLES_PER_BIT;
+                            const uint32_t missed = (bit_periods > 1 && bit_periods <= 4) ? (bit_periods - 1) : 0;
+                            for (uint32_t m = 0; m < missed; ++m) {
+                                packet_builder.execute(last_bit);
+                            }
+                            cur_bit = !phase_positive;
                         } else if (sample_count >= (SAMPLES_PER_SYMBOL * 2 - SAMPLES_MARGIN)) {
                             // 2 symbols since last change => bit value changes
                             cur_bit = !last_bit;
                         } else if ((sample_count >= (SAMPLES_PER_SYMBOL - SAMPLES_MARGIN)) && (sample_count <= (SAMPLES_PER_SYMBOL + SAMPLES_MARGIN))) {
-                            // Phase change occurred in first half bit => we keep the same value
+                            // Phase change occurred in first half bit => bit boundary transition
                             if ((phase_positive && last_bit) || (!phase_positive && !last_bit)) {
+                                last_phase_positive = phase_positive;
                                 sample_count = 0;
                                 // Ignore rising edge if current value is 1 and falling edge if current value is 0 and move to next symbol
                                 continue;
@@ -245,10 +253,11 @@ void EPIRBProcessor::execute(const buffer_c8_t& buffer) {
                             // Same value on falling/rising edge
                             cur_bit = last_bit;
                         } else {
-                            // Filter the rest
+                            // Filter the rest without corrupting edge polarity
                             continue;
                         }
-                        // Store new bit and move to next symbol
+                        // Valid transition accepted: commit polarity, store new bit and reset counter
+                        last_phase_positive = phase_positive;
                         sample_count = 0;
                         packet_builder.execute(cur_bit);
                         last_bit = cur_bit;

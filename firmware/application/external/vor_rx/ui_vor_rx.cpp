@@ -72,6 +72,15 @@ void VorCdiIndicator::set_valid(bool valid) {
     }
 }
 
+void VorCdiIndicator::set_ils_mode(bool ils_mode, int16_t deflection_milli) {
+    const int16_t clamped = std::clamp<int16_t>(deflection_milli, -1000, 1000);
+    if (ils_mode_ != ils_mode || ils_deflection_milli_ != clamped) {
+        ils_mode_ = ils_mode;
+        ils_deflection_milli_ = clamped;
+        set_dirty();
+    }
+}
+
 int32_t VorCdiIndicator::normalize_signed_degrees(int32_t degrees) {
     while (degrees <= -180) {
         degrees += 360;
@@ -105,12 +114,19 @@ void VorCdiIndicator::paint(Painter& painter) {
         painter.draw_vline({x, static_cast<Coord>(center_y - len / 2)}, len, line_color);
     }
 
-    // Deviation needle, clamped to +/-10 degrees full-scale.
-    const int32_t deviation = normalize_signed_degrees(static_cast<int32_t>(radial_deg_) - static_cast<int32_t>(course_deg_));
-    const int32_t scaled = std::max<int32_t>(-10, std::min<int32_t>(10, deviation));
-    // +/-10 deg full-scale maps to +/-2 ticks (2 * tick_spacing); the division
-    // is exact for the clamped range so no rounding is needed.
-    const int16_t needle_offset = static_cast<int16_t>((scaled * (2 * tick_spacing)) / 10);
+    // Deviation needle:
+    //  - VOR: clamped to +/-10 degrees full-scale (+/-2 ticks).
+    //  - ILS: clamped to +/-1000 milli full-scale (+/-2 ticks).
+    constexpr int32_t max_offset = 2 * tick_spacing;
+    int16_t needle_offset = 0;
+    if (ils_mode_) {
+        const int32_t scaled = std::clamp<int32_t>(ils_deflection_milli_, -1000, 1000);
+        needle_offset = static_cast<int16_t>((scaled * max_offset) / 1000);
+    } else {
+        const int32_t deviation = normalize_signed_degrees(static_cast<int32_t>(radial_deg_) - static_cast<int32_t>(course_deg_));
+        const int32_t scaled = std::max<int32_t>(-10, std::min<int32_t>(10, deviation));
+        needle_offset = static_cast<int16_t>((scaled * max_offset) / 10);
+    }
     const auto needle_x = static_cast<Coord>(center_x + needle_offset);
     painter.draw_vline({needle_x, static_cast<Coord>(r.top() + 4)}, r.height() - 8, needle_color);
 }
@@ -140,7 +156,7 @@ VorRxView::VorRxView(NavigationView& nav)
                   &check_log,
                   &button_start_stop});
 
-    field_frequency.set_step(8333);
+    field_frequency.set_step(50000);
     if (field_frequency.value() == 0) {
         field_frequency.set_value(110'000'000);
     }
@@ -191,7 +207,7 @@ void VorRxView::start_receiver() {
 
     receiver_model.set_hidden_offset(0);
     receiver_model.set_modulation(ReceiverModel::Mode::AMAudio);
-    receiver_model.set_frequency_step(8333);
+    receiver_model.set_frequency_step(50000);
     receiver_model.set_sampling_rate(3072000);
     receiver_model.set_baseband_bandwidth(1750000);
     receiver_model.enable();
@@ -237,19 +253,34 @@ void VorRxView::on_vor_status(const VorRxStatusDataMessage& message) {
     }
 
     last_radial_deg_ = message.radial_deg;
+    last_ddm_milli_ = message.ddm_milli;
     last_valid_ = message.valid;
     have_status_ = true;
 
-    if (message.valid) {
+    size_t i = 0;
+    for (; i < sizeof(last_ident_) - 1 && message.ident[i] != '\0'; ++i) {
+        last_ident_[i] = message.ident[i];
+    }
+    last_ident_[i] = '\0';
+
+    auto mode = static_cast<NavSignalMode>(message.signal_mode);
+    // Distinguish ILS Localizer (<300 MHz) vs Glide Slope (>=300 MHz) using tuned frequency.
+    if (mode == NavSignalMode::ILS_LOC && field_frequency.value() >= 300'000'000) {
+        mode = NavSignalMode::ILS_GS;
+    } else if (mode == NavSignalMode::None && message.valid) {
+        mode = NavSignalMode::VOR;
+    }
+    last_signal_mode_ = static_cast<uint8_t>(mode);
+
+    if (mode == NavSignalMode::VOR && message.valid) {
         last_radial_deg_ = smooth_radial(message.radial_deg);
     } else {
         // Drop the filter history so a fresh lock doesn't drag from stale data.
         radial_filter_valid_ = false;
     }
 
-    text_next.set(message.valid ? "Locked" : "Searching");
     refresh_radial();
-    if (logger && logging_) {
+    if (logger && logging_ && mode == NavSignalMode::VOR) {
         VorRxStatusDataMessage calibrated = message;
         calibrated.radial_deg = calibrated_radial(last_radial_deg_);
         calibrated.to_from = (flag_state_ == 2);
@@ -296,16 +327,85 @@ uint16_t VorRxView::calibrated_radial(uint16_t radial_deg) const {
     return static_cast<uint16_t>(value);
 }
 
+static std::string format_ddm_milli(int16_t ddm_milli) {
+    const int32_t abs_v = (ddm_milli < 0) ? -static_cast<int32_t>(ddm_milli) : static_cast<int32_t>(ddm_milli);
+    std::string s = (ddm_milli < 0) ? "-" : "+";
+    s += to_string_dec_uint(static_cast<uint32_t>(abs_v / 1000));
+    s += ".";
+    s += to_string_dec_uint(static_cast<uint32_t>(abs_v % 1000), 3, '0');
+    return s;
+}
+
 void VorRxView::refresh_radial() {
     if (!have_status_) {
         return;
     }
 
-    const uint16_t radial = calibrated_radial(last_radial_deg_);
-    text_radial.set(to_string_dec_uint(radial, 3) + " deg");
-    text_flag.set(to_from_label(radial));
-    cdi_indicator.set_radial(radial);
-    cdi_indicator.set_valid(last_valid_);
+    const auto mode = static_cast<NavSignalMode>(last_signal_mode_);
+    const bool has_ident = (last_ident_[0] != '\0');
+
+    switch (mode) {
+        case NavSignalMode::ILS_LOC:
+        case NavSignalMode::ILS_GS: {
+            const bool is_gs = (mode == NavSignalMode::ILS_GS);
+            const int32_t full_scale = is_gs ? 175 : 155;
+            const int32_t defl = std::clamp<int32_t>((static_cast<int32_t>(last_ddm_milli_) * 1000) / full_scale, -1000, 1000);
+            std::string dec = is_gs ? "GS" : "LOC";
+            if (has_ident) {
+                dec += " ID:";
+                dec += last_ident_;
+            }
+            text_next.set(dec);
+            text_radial.set(format_ddm_milli(last_ddm_milli_) + " DDM");
+            text_flag.set(is_gs ? ((last_ddm_milli_ > 5) ? "UP" : ((last_ddm_milli_ < -5) ? "DN" : "ON"))
+                                : ((last_ddm_milli_ > 5) ? "R" : ((last_ddm_milli_ < -5) ? "L" : "ON")));
+            cdi_indicator.set_ils_mode(true, static_cast<int16_t>(defl));
+            cdi_indicator.set_valid(last_valid_);
+            break;
+        }
+        case NavSignalMode::MarkerOuter:
+            text_next.set("OM 400Hz");
+            text_radial.set("OUTER");
+            text_flag.set("MKR");
+            cdi_indicator.set_ils_mode(false, 0);
+            cdi_indicator.set_valid(false);
+            break;
+        case NavSignalMode::MarkerMiddle:
+            text_next.set("MM 1300Hz");
+            text_radial.set("MIDDLE");
+            text_flag.set("MKR");
+            cdi_indicator.set_ils_mode(false, 0);
+            cdi_indicator.set_valid(false);
+            break;
+        case NavSignalMode::MarkerInner:
+            text_next.set("IM 3000Hz");
+            text_radial.set("INNER");
+            text_flag.set("MKR");
+            cdi_indicator.set_ils_mode(false, 0);
+            cdi_indicator.set_valid(false);
+            break;
+        case NavSignalMode::VOR: {
+            const uint16_t radial = calibrated_radial(last_radial_deg_);
+            std::string dec = has_ident ? (std::string("ID:") + last_ident_) : "Locked";
+            text_next.set(dec);
+            text_radial.set(to_string_dec_uint(radial, 3) + " deg");
+            text_flag.set(to_from_label(radial));
+            cdi_indicator.set_ils_mode(false, 0);
+            cdi_indicator.set_radial(radial);
+            cdi_indicator.set_valid(last_valid_);
+            break;
+        }
+        default: {
+            const uint16_t radial = calibrated_radial(last_radial_deg_);
+            text_next.set(has_ident ? (std::string("ID:") + last_ident_) : "Searching");
+            text_radial.set(to_string_dec_uint(radial, 3) + " deg");
+            text_flag.set(to_from_label(radial));
+            cdi_indicator.set_ils_mode(false, 0);
+            cdi_indicator.set_radial(radial);
+            cdi_indicator.set_valid(false);
+            break;
+        }
+    }
 }
 
 const char* VorRxView::to_from_label(uint16_t radial_deg) {
@@ -336,6 +436,7 @@ const char* VorRxView::to_from_label(uint16_t radial_deg) {
 
 void VorRxView::update_cdi() {
     cdi_indicator.set_course(field_course.value());
+    refresh_radial();
 }
 
 }  // namespace ui::external_app::vor_rx

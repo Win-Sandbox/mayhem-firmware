@@ -39,6 +39,8 @@ namespace {
 enum ODIDMessageType : uint8_t {
     ODID_BASIC_ID = 0x0,
     ODID_LOCATION = 0x1,
+    ODID_AUTH = 0x2,
+    ODID_SELF_ID = 0x3,
     ODID_SYSTEM = 0x4,
     ODID_OPERATOR_ID = 0x5,
     ODID_MESSAGE_PACK = 0xF,
@@ -61,14 +63,18 @@ uint16_t read_u16le(const uint8_t* p) {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
 }
 
-// 20-byte NUL-padded ID field (UAS ID, Operator ID); keeps printable ASCII only.
-std::string read_id20(const uint8_t* p) {
+// NUL-padded printable ASCII field (max_len bytes).
+std::string read_ascii_field(const uint8_t* p, size_t max_len) {
     std::string id{};
-    for (size_t i = 0; i < 20 && p[i] != 0; i++) {
+    for (size_t i = 0; i < max_len && p[i] != 0; i++) {
         if (p[i] >= 0x20 && p[i] < 0x7F)
             id += (char)p[i];
     }
     return id;
+}
+
+std::string read_id20(const uint8_t* p) {
+    return read_ascii_field(p, 20);
 }
 
 // 0/0 is the ODID "unknown" position (e.g. no GNSS fix yet); out-of-range values are corrupt.
@@ -133,6 +139,36 @@ void parse_odid_message(const uint8_t* msg, size_t len, ui::external_app::odid_r
                 alt_raw = read_u16le(body + 12);
             pos.altitude_valid = alt_raw != 0;
             pos.altitude_m = pos.altitude_valid ? (int16_t)(alt_raw / 2 - 1000) : 0;
+
+            // Height above takeoff/ground (AGL): 0.5 m steps, -1000 m offset; 0 = unknown.
+            const uint16_t ht_raw = read_u16le(body + 16);
+            pos.height_valid = ht_raw != 0;
+            pos.height_m = pos.height_valid ? (int16_t)(ht_raw / 2 - 1000) : 0;
+
+            // Vertical speed: signed 0.5 m/s steps, valid range -62..+62 m/s (-124..+124).
+            const int8_t vs_raw = static_cast<int8_t>(body[3]);
+            pos.vspeed_valid = (vs_raw >= -124 && vs_raw <= 124);
+            pos.vspeed_dm_s = pos.vspeed_valid ? static_cast<int16_t>(vs_raw * 5) : 0;
+
+            // Timestamp: tenths of seconds since the hour (0..36000); 0xFFFF = unknown.
+            const uint16_t ts_raw = read_u16le(body + 20);
+            pos.timestamp_valid = (ts_raw <= 36000);
+            pos.timestamp_ds = pos.timestamp_valid ? ts_raw : 0;
+            break;
+        }
+        case ODID_AUTH: {
+            entry.has_auth = true;
+            entry.auth_type = body[0] >> 4;
+            entry.auth_page = body[0] & 0x0F;
+            if (entry.auth_page == 0) {
+                entry.auth_pages = body[1];
+            }
+            break;
+        }
+        case ODID_SELF_ID: {
+            auto text = read_ascii_field(body + 1, 23);
+            if (!text.empty())
+                entry.self_id = std::move(text);
             break;
         }
         case ODID_SYSTEM: {
@@ -174,19 +210,22 @@ bool parse_odid(const BlePacketData* packet, ui::external_app::odid_rx::ODIDRece
             const size_t odid_len = value_len - 4;
 
             if ((odid[0] >> 4) == ODID_MESSAGE_PACK) {
-                // Header, message size, count, then messages; rarely fits a legacy advertisement.
-                const uint8_t count = odid[2];
-                const uint8_t* m = odid + 3;
-                size_t remaining = odid_len - 3;
-                for (uint8_t n = 0; n < count && remaining >= ODID_MESSAGE_SIZE; n++) {
-                    parse_odid_message(m, ODID_MESSAGE_SIZE, entry);
-                    m += ODID_MESSAGE_SIZE;
-                    remaining -= ODID_MESSAGE_SIZE;
+                // Header, message size (must be 25), count, then messages.
+                if (odid_len >= 3 && odid[1] == ODID_MESSAGE_SIZE) {
+                    const uint8_t count = odid[2];
+                    const uint8_t* m = odid + 3;
+                    size_t remaining = odid_len - 3;
+                    for (uint8_t n = 0; n < count && remaining >= ODID_MESSAGE_SIZE; n++) {
+                        parse_odid_message(m, ODID_MESSAGE_SIZE, entry);
+                        m += ODID_MESSAGE_SIZE;
+                        remaining -= ODID_MESSAGE_SIZE;
+                        found = true;
+                    }
                 }
             } else {
                 parse_odid_message(odid, odid_len, entry);
+                found = true;
             }
-            found = true;
         }
 
         i += 1 + ad_len;
@@ -314,15 +353,6 @@ ODIDRecentEntryDetailView::ODIDRecentEntryDetailView(NavigationView& nav)
     };
 }
 
-ODIDRecentEntryDetailView::ODIDRecentEntryDetailView(const ODIDRecentEntryDetailView& Entry)
-    : View(), nav_{Entry.nav_} {
-}
-
-ODIDRecentEntryDetailView& ODIDRecentEntryDetailView::operator=(const ODIDRecentEntryDetailView& Entry) {
-    (void)Entry;
-    return *this;
-}
-
 // Appends a timestamped snapshot of this drone to BLERX/DRONE/<ID>.TXT.
 void ODIDRecentEntryDetailView::on_save() {
     const std::filesystem::path drone_dir = blerx_dir / u"DRONE";
@@ -341,12 +371,22 @@ void ODIDRecentEntryDetailView::on_save() {
     s += "UAS ID: " + (entry_.uas_id.empty() ? std::string{"-"} : entry_.uas_id) + " (" + id_type_str(entry_.id_type) + ")\n";
     s += "UA type: " + to_string_dec_uint(entry_.ua_type) + "\n";
     s += "Operator ID: " + (entry_.operator_id.empty() ? std::string{"-"} : entry_.operator_id) + "\n";
+    if (!entry_.self_id.empty())
+        s += "Self-ID: " + entry_.self_id + "\n";
+    if (entry_.has_auth)
+        s += "Auth: type " + to_string_dec_uint(entry_.auth_type) + " page " + to_string_dec_uint(entry_.auth_page) + "/" + to_string_dec_uint(entry_.auth_pages) + "\n";
     if (pos.valid) {
         const std::string lat = latlon_str(pos.latitude_e7, 7), lon = latlon_str(pos.longitude_e7, 7);
         s += "Drone: " + lat + ", " + lon + "\n";
         s += "Altitude: " + (pos.altitude_valid ? to_string_dec_int(pos.altitude_m) + " m" : std::string{"n/a"}) + "\n";
+        if (pos.height_valid)
+            s += "Height AGL: " + to_string_dec_int(pos.height_m) + " m\n";
         s += "Speed: " + (pos.speed_valid ? to_string_decimal(pos.speed_dm_s / 10.0f, 1) + " m/s" : std::string{"n/a"}) + "\n";
+        if (pos.vspeed_valid)
+            s += "VSpeed: " + to_string_decimal(pos.vspeed_dm_s / 10.0f, 1) + " m/s\n";
         s += "Heading: " + (pos.heading_valid ? to_string_dec_uint(pos.heading_deg) + " deg" : std::string{"n/a"}) + "\n";
+        if (pos.timestamp_valid)
+            s += "ODID time: " + to_string_decimal(pos.timestamp_ds / 10.0f, 1) + " s\n";
         s += "Status: " + to_string_dec_uint(pos.op_status) + "\n";
         s += "Map: https://maps.google.com/?q=" + lat + "," + lon + "\n";
     } else {
@@ -449,8 +489,14 @@ void ODIDRecentEntryDetailView::paint(Painter& painter) {
     if (pos.valid) {
         field_rect = draw_field(painter, field_rect, s, "Lat:", latlon_str(pos.latitude_e7));
         field_rect = draw_field(painter, field_rect, s, "Lon:", latlon_str(pos.longitude_e7));
-        field_rect = draw_field(painter, field_rect, s, "Alt:", pos.altitude_valid ? to_string_dec_int(pos.altitude_m) + " m" : "n/a");
-        field_rect = draw_field(painter, field_rect, s, "Speed:", pos.speed_valid ? to_string_decimal(pos.speed_dm_s / 10.0f, 1) + " m/s" : "n/a");
+        std::string alt_str = pos.altitude_valid ? to_string_dec_int(pos.altitude_m) + "m" : "n/a";
+        if (pos.height_valid)
+            alt_str += " AGL:" + to_string_dec_int(pos.height_m) + "m";
+        field_rect = draw_field(painter, field_rect, s, "Alt:", alt_str);
+        std::string spd_str = pos.speed_valid ? to_string_decimal(pos.speed_dm_s / 10.0f, 1) + "m/s" : "n/a";
+        if (pos.vspeed_valid)
+            spd_str += " V:" + to_string_decimal(pos.vspeed_dm_s / 10.0f, 1);
+        field_rect = draw_field(painter, field_rect, s, "Speed:", spd_str);
         field_rect = draw_field(painter, field_rect, s, "Heading:", pos.heading_valid ? to_string_dec_uint(pos.heading_deg) + " deg" : "n/a");
     } else {
         field_rect = draw_field(painter, field_rect, s, "Position:", "n/a");
@@ -464,6 +510,14 @@ void ODIDRecentEntryDetailView::paint(Painter& painter) {
     field_rect = draw_field(painter, field_rect, s, "Channel:", to_string_dec_uint(entry_.channel));
     field_rect = draw_field(painter, field_rect, s, "RSSI:", to_string_dec_int(entry_.max_dB) + " dBm");
     field_rect = draw_field(painter, field_rect, s, "Hits:", to_string_dec_uint(entry_.received_count));
+
+    const Coord max_y = button_save.screen_rect().top();
+    if (!entry_.self_id.empty() && field_rect.bottom() <= max_y)
+        field_rect = draw_field(painter, field_rect, s, "Self-ID:", entry_.self_id);
+    if (entry_.has_auth && field_rect.bottom() <= max_y) {
+        std::string auth_str = "T" + to_string_dec_uint(entry_.auth_type) + " P" + to_string_dec_uint(entry_.auth_page) + "/" + to_string_dec_uint(entry_.auth_pages);
+        field_rect = draw_field(painter, field_rect, s, "Auth:", auth_str);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -542,7 +596,8 @@ void ODIDAppView::on_data(const BlePacketData* packet) {
 
     // Preserve fields across packets; only overwrite what this message provided.
     memcpy(entry.mac, packet->macAddress, 6);
-    entry.max_dB = packet->max_dB;
+    if (is_new_aircraft || packet->max_dB > entry.max_dB)
+        entry.max_dB = packet->max_dB;
     entry.channel = channel_number;
     entry.received_count++;
 
@@ -557,6 +612,15 @@ void ODIDAppView::on_data(const BlePacketData* packet) {
     }
     if (!parsed.operator_id.empty())
         entry.operator_id = parsed.operator_id;
+    if (!parsed.self_id.empty())
+        entry.self_id = parsed.self_id;
+    if (parsed.has_auth) {
+        entry.has_auth = true;
+        entry.auth_type = parsed.auth_type;
+        entry.auth_page = parsed.auth_page;
+        if (parsed.auth_page == 0)
+            entry.auth_pages = parsed.auth_pages;
+    }
     if (parsed.position.valid)
         entry.position = parsed.position;
     if (parsed.op.valid)

@@ -59,6 +59,8 @@ class VorTxProcessor : public BasebandProcessor {
     // VOR ident is transmitted at least every 10 s; repeat the keyed identifier
     // on a fixed 10 s cycle (ident start to next ident start).
     static constexpr uint32_t ident_period_samples = 10 * baseband_fs;
+    // 1 ms raised-cosine envelope ramp on Morse keying to eliminate phase clicks.
+    static constexpr uint32_t ident_ramp_samples = baseband_fs / 1000;
 
     struct IdentSegment {
         bool on;
@@ -69,6 +71,7 @@ class VorTxProcessor : public BasebandProcessor {
     uint32_t phase_sub{0};
     uint32_t phase_id{0};
     uint32_t radial_offset{0};
+    uint32_t ident_env_pos{0};
 
     bool ident_enabled{true};
     bool configured{false};

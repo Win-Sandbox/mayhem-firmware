@@ -50,11 +50,17 @@ struct ODIDPosition {
     int32_t longitude_e7{0};  // 1e-7 deg
     bool altitude_valid{false};
     int16_t altitude_m{0};  // geodetic (or barometric fallback) altitude, metres
+    bool height_valid{false};
+    int16_t height_m{0};  // height above takeoff/ground (AGL), metres
     bool speed_valid{false};
     int16_t speed_dm_s{0};  // horizontal speed, 0.1 m/s steps
+    bool vspeed_valid{false};
+    int16_t vspeed_dm_s{0};  // vertical speed, 0.1 m/s steps
     bool heading_valid{false};
     uint16_t heading_deg{0};  // track direction, degrees
-    uint8_t op_status{0};     // operational status code
+    bool timestamp_valid{false};
+    uint16_t timestamp_ds{0};  // tenths of seconds since the hour (0..36000)
+    uint8_t op_status{0};      // operational status code
 };
 
 struct ODIDOperator {
@@ -71,8 +77,13 @@ struct ODIDRecentEntry {
     uint8_t mac[6]{};
     std::string uas_id{};       // Basic ID (serial / CAA registration / UTM UUID)
     std::string operator_id{};  // Operator ID message (e.g. EU operator registration number)
+    std::string self_id{};      // Self-ID description text (up to 23 ASCII chars)
     uint8_t id_type{0};
     uint8_t ua_type{0};
+    uint8_t auth_type{0};
+    uint8_t auth_page{0};
+    uint8_t auth_pages{0};
+    bool has_auth{false};
     ODIDPosition position{};
     ODIDOperator op{};
     int max_dB{-128};
@@ -110,8 +121,8 @@ class ODIDRecentEntryDetailView : public View {
     bool add_map_marker(const ODIDRecentEntry& entry);
     void update_map_markers(ODIDRecentEntries& entries);
 
-    ODIDRecentEntryDetailView(const ODIDRecentEntryDetailView& Entry);
-    ODIDRecentEntryDetailView& operator=(const ODIDRecentEntryDetailView& Entry);
+    ODIDRecentEntryDetailView(const ODIDRecentEntryDetailView&) = delete;
+    ODIDRecentEntryDetailView& operator=(const ODIDRecentEntryDetailView&) = delete;
 
    private:
     void on_save();

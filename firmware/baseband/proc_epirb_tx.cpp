@@ -100,11 +100,15 @@ void EPIRBTXProcessor::execute(const buffer_c8_t& buffer) {
     // Iterate on each sample of the buffer
     for (size_t i = 0; i < buffer.count; i++) {
         if (end_of_transmission) {
-            // Stop transmission
+            // Stop transmission and zero remaining samples in the DMA buffer
             configured = false;
             end_of_transmission = false;
+            for (size_t j = i; j < buffer.count; j++) {
+                buffer.p[j] = {0, 0};
+            }
             txprogress_message.done = true;
             shared_memory.application_queue.push(txprogress_message);
+            return;
         }
 
         if (mode_406) {
@@ -199,7 +203,7 @@ void EPIRBTXProcessor::execute(const buffer_c8_t& buffer) {
                 }
             }
         } else {
-            // AM 127.5 MHz sine sweep
+            // AM 121.5 MHz sine sweep
             // ---- 3 Hz Sweep ----
             sweep_phase += sweep_inc;
             uint8_t sweep_index = (sweep_phase & 0xFF000000) >> 24;

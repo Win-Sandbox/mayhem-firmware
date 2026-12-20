@@ -77,21 +77,23 @@ class VorRx : public BasebandProcessor {
 
     static constexpr float vor_reference_hz{30.0f};
     static constexpr float vor_subcarrier_hz{9960.0f};
-    // 100 ms at 48 kHz (exactly 3 cycles of 30 Hz)
+    static constexpr float vor_sample_rate_hz{48000.0f};
+    // 100 ms at 48 kHz (exact integer cycles: 3x30, 9x90, 15x150, 40x400, 130x1300, 300x3000 Hz)
     static constexpr uint32_t vor_window_samples{4800};
-    // One-pole low-pass to isolate the +/-480 Hz FM subcarrier baseband
-    // after quadrature down-conversion (corner ~600 Hz at 48 kHz).
-    static constexpr float vor_sub_lp_alpha{0.9245f};
+    // 10 ms at 48 kHz for 1020 Hz Morse ident Goertzel envelope tracking
+    static constexpr uint32_t morse_block_samples{480};
     // Fixed phase lag the receive chain adds to the recovered 30 Hz reference
-    // tone, expressed in degrees at 30 Hz. It comes almost entirely from the
-    // one-pole subcarrier low-pass above (~2.75 deg of lag at 30 Hz for
-    // alpha = 0.9245) plus a ~0.1 deg half-sample delay in the FM
-    // differentiator. Because the reference tone is delayed, the raw radial
-    // (reference - variable) reads low by this amount, so we add it back.
-    // Value verified by a TX->RX loopback (proc_vor_tx fed through this
-    // decoder): every transmitted radial decoded ~3.2 deg low before this
-    // correction, and on-bearing afterwards.
-    static constexpr float vor_ref_phase_lag_deg{3.2f};
+    // tone, expressed in degrees at 30 Hz. With the 2nd-order Butterworth
+    // 950 Hz subcarrier LPF (~2.56 deg group delay at 30 Hz) plus the ~0.11 deg
+    // half-sample FM differentiator delay, total lag is ~2.67 deg.
+    // Verified via TX->RX loopback test.
+    static constexpr float vor_ref_phase_lag_deg{2.67f};
+    // scipy.signal.butter(2, 950 / 24000.0, 'lowpass', analog=False)
+    // Flat passband across +/-510 Hz Carson BW (-0.35 dB at 510 Hz) with crisp
+    // stopband rejection of adjacent voice / 1020 Hz ident tones.
+    static constexpr iir_biquad_config_t vor_sub_lpf_950hz_config{
+        {0.0035497141f, 0.0070994283f, 0.0035497141f},
+        {1.0f, -1.8245339741f, 0.8387328307f}};
 
     struct PhaseOscillator {
         float sin_v{0.0f};
@@ -104,16 +106,51 @@ class VorRx : public BasebandProcessor {
         float sine() const { return sin_v; }
         void advance();
         void renormalize();
-    } vor_reference_osc{}, vor_subcarrier_osc{};
+    } vor_reference_osc{}, vor_subcarrier_osc{}, morse_hann_osc{};
+
+    struct Goertzel {
+        float coeff{0.0f};
+        float s1{0.0f};
+        float s2{0.0f};
+
+        void configure(float frequency_hz, float sample_rate_hz);
+        void reset();
+        void feed(float sample);
+        float magnitude() const;
+    };
+
     // 30 Hz DFT accumulators for the variable (AM) and reference (FM) tones.
     float vor_ref_i{0.0f};
     float vor_ref_q{0.0f};
     float vor_var_i{0.0f};
     float vor_var_q{0.0f};
+    // 90 Hz and 150 Hz DFT accumulators for ILS Localizer / Glide Slope DDM.
+    float ils_90_i{0.0f};
+    float ils_90_q{0.0f};
+    float ils_150_i{0.0f};
+    float ils_150_q{0.0f};
     float vor_dc_sum{0.0f};
-    // Subcarrier quadrature down-converter / FM-demodulator state.
-    float vor_sub_lp_i{0.0f};
-    float vor_sub_lp_q{0.0f};
+    // Marker beacon Goertzel detectors (400 / 1300 / 3000 Hz).
+    Goertzel marker_400{};
+    Goertzel marker_1300{};
+    Goertzel marker_3000{};
+    // 1020 Hz Hann-windowed Goertzel Morse ident decoder state.
+    Goertzel morse_1020{};
+    float morse_dc_sum{0.0f};
+    float morse_noise_floor{0.005f};
+    float morse_dot_blocks{17.0f};  // ~7 WPM default (171 ms @ 10 ms/block)
+    uint32_t morse_sample_count{0};
+    uint16_t morse_on_blocks{0};
+    uint16_t morse_off_blocks{0};
+    uint8_t morse_pending_count{0};
+    uint8_t morse_tree_idx{1};
+    uint8_t morse_build_len{0};
+    bool morse_key_down{false};
+    char morse_build_buf[8]{};
+    char morse_decoded_ident[8]{};
+    // Subcarrier quadrature down-converter / 2nd-order Butterworth LPF / FM demod.
+    IIRBiquadFilter vor_sub_lpf_i{vor_sub_lpf_950hz_config};
+    IIRBiquadFilter vor_sub_lpf_q{vor_sub_lpf_950hz_config};
     float vor_sub_prev_i{0.0f};
     float vor_sub_prev_q{0.0f};
     uint32_t vor_sample_count{0};
@@ -143,7 +180,9 @@ class VorRx : public BasebandProcessor {
     void configure(const AMConfigureMessage& message);
     void configure_vor(const VorRxConfigureMessage& message);
     void process_vor_metrics(const buffer_f32_t& audio);
-    void send_vor_status(uint16_t phase_deg, uint16_t radial_deg, uint16_t ref_level, uint16_t var_level, uint8_t quality, bool valid, bool to_from);
+    void process_morse_block();
+    void reset_morse();
+    void send_vor_status(uint16_t phase_deg, uint16_t radial_deg, uint16_t ref_level, uint16_t var_level, uint8_t quality, bool valid, bool to_from, int16_t ddm_milli, uint8_t signal_mode, const char* ident_str);
     static uint16_t normalize_degrees(float degrees);
 };
 

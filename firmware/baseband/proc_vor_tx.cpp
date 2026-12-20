@@ -42,12 +42,20 @@ void VorTxProcessor::execute(const buffer_c8_t& buffer) {
         phase_sub += static_cast<uint32_t>(sub_inc);
         const int32_t sub_sine = sine_table_i8[(phase_sub >> 24) & 0xFF];
 
-        // Optional 1020 Hz identification tone.
+        // Optional 1020 Hz identification tone with 1 ms raised-cosine ramp.
         int32_t id_sine = 0;
-        if (ident_enabled && ident_tone_active()) {
-            id_sine = sine_table_i8[(phase_id >> 24) & 0xFF];
-            phase_id += delta_1020;
+        const bool id_on = ident_enabled && ident_tone_active();
+        if (id_on && ident_env_pos < ident_ramp_samples) {
+            ++ident_env_pos;
+        } else if (!id_on && ident_env_pos > 0) {
+            --ident_env_pos;
         }
+        if (ident_env_pos > 0) {
+            const uint8_t ramp_idx = static_cast<uint8_t>((192u + ((ident_env_pos * 128u) / ident_ramp_samples)) & 0xFFu);
+            const int32_t env_gain = static_cast<int32_t>(sine_table_i8[ramp_idx]) + 128;  // 0..255 raised-cosine
+            id_sine = (static_cast<int32_t>(sine_table_i8[(phase_id >> 24) & 0xFF]) * env_gain) >> 8;
+        }
+        phase_id += delta_1020;
 
         // DSB-AM envelope (carrier kept at LO -> Q = 0).
         int32_t env = carrier_level + (((var_sine * var_depth) + (sub_sine * sub_depth) + (id_sine * id_depth)) >> 7);
@@ -66,6 +74,7 @@ void VorTxProcessor::vor_tx_config(const VorTxConfigureMessage& message) {
     // and it now matches real ground-station VOR bearings.
     radial_offset = static_cast<uint32_t>(static_cast<uint64_t>(message.radial_deg % 360) * phase_period / 360);
     ident_enabled = message.ident_enabled;
+    ident_env_pos = 0;
 
     for (size_t i = 0; i < sizeof(ident_text); ++i)
         ident_text[i] = message.ident_text[i];

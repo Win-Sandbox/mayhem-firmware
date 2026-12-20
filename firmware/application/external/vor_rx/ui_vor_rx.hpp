@@ -58,6 +58,7 @@ class VorCdiIndicator : public Widget {
     void set_course(uint16_t course_deg);
     void set_radial(uint16_t radial_deg);
     void set_valid(bool valid);
+    void set_ils_mode(bool ils_mode, int16_t deflection_milli);
 
     void paint(Painter& painter) override;
 
@@ -66,6 +67,8 @@ class VorCdiIndicator : public Widget {
 
     uint16_t course_deg_{0};
     uint16_t radial_deg_{0};
+    int16_t ils_deflection_milli_{0};
+    bool ils_mode_{false};
     bool valid_{false};
 };
 
@@ -95,6 +98,9 @@ class VorRxView : public View {
     bool logging_{false};
     bool have_status_{false};
     uint16_t last_radial_deg_{0};
+    int16_t last_ddm_milli_{0};
+    uint8_t last_signal_mode_{0};
+    char last_ident_[8]{};
     bool last_valid_{false};
     uint8_t flag_state_{0};  // TO/FROM hysteresis: 0=unknown, 1=FROM, 2=TO
     // Circular exponential moving average of the radial. Each 100 ms estimate

@@ -33,7 +33,7 @@
  * Processor used by epirb_tx app to simulate a COSPAS/SARSAT emergency beacon
  * The processor will alternatively:
  * - Send a 406 MHz Manchester encoded BPSK signal containing the beacon information
- * - Send a 127.5 MHz AM distress audio signal
+ * - Send a 121.5 MHz AM distress audio signal
  */
 class EPIRBTXProcessor : public BasebandProcessor {
    public:
@@ -133,7 +133,7 @@ class EPIRBTXProcessor : public BasebandProcessor {
     int8_t sample_sgb_channel(SGBChannelState& channel, bool q_channel);
     void init_sgb_channel(SGBChannelState& channel, uint32_t initial_state);
 
-    // 127.5 AM signal parameters
+    // 121.5 MHz AM signal parameters
     static const uint32_t sweep_rate = 3;  // 3 Hz
     static const uint32_t f_min = 300;     // Sweep min frequency (Hz)
     static const uint32_t f_max = 1600;    // Sweep max frequency (Hz)

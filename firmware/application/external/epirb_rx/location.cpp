@@ -47,20 +47,29 @@ float Location::Angle::getFloatValue() {
 
 void Location::Angle::apply_offset(bool positive, long ofmin, long ofsec) {
     if (positive) {
-        minutes += ofmin;
         seconds += ofsec;
-    } else {
-        minutes -= ofmin;
-        if (minutes < 0) {
-            minutes += 60;
-            degrees -= 1;
+        if (seconds >= 60) {
+            minutes += seconds / 60;
+            seconds %= 60;
         }
+        minutes += ofmin;
+        if (minutes >= 60) {
+            degrees += minutes / 60;
+            minutes %= 60;
+        }
+    } else {
         seconds -= ofsec;
-        if (seconds < 0) {
+        while (seconds < 0) {
             seconds += 60;
             minutes -= 1;
         }
+        minutes -= ofmin;
+        while (minutes < 0) {
+            minutes += 60;
+            degrees -= 1;
+        }
     }
+    floatValue = 255.0f;
 }
 
 void Location::clear() {

@@ -5,6 +5,26 @@ using bitmap
 The folder `bitmap_tools` contains scripts to convert icons in png format to 
 the PortaPack readable format in `bitmap.hpp`.  
 
+## Updating shared icons
+
+Replace the corresponding source in `firmware/graphics` when redesigning a
+shared icon. Use its existing `bitmap_*` name in every view, including the
+settings preview. The generated C++17 inline definitions let the linker
+keep one copy across translation units.
+
+From the repository root, regenerate the header and check it with Python
+and Pillow. The ELF check also requires the ARM toolchain on PATH.
+
+```sh
+(cd firmware/application && python ../tools/bitmap_tools/make_bitmap.py ../graphics)
+python firmware/tools/bitmap_tools/check_shared_bitmaps.py
+python firmware/tools/bitmap_tools/check_shared_bitmaps.py --elf build/firmware/application/application.elf
+```
+
+The source check compares the generated header and rejects identical
+monochrome icons under different names. The optional ELF check also
+reports duplicate linked symbols and total bitmap storage.
+
 ### Convert a folder contains one or more icon.png to one bitmap.hpp
 The `make_bitmap.py` is the traditional helper, well tested. The folder with 
 the icons is given as argument and generates the `./bitmap.hpp`. This file 

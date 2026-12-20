@@ -210,7 +210,7 @@ class WaterfallDesignerView : public View {
     NewButton button_apply_setting{
         {24 * 8, 8 * 16, 4 * 8, 32},
         {},
-        &bitmap_icon_replay,
+        &bitmap_play,
         Theme::getInstance()->fg_blue->foreground};
 
     void backup_current_profile();

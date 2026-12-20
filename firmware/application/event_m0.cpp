@@ -55,6 +55,8 @@ using namespace gpio_control;
 #include <array>
 
 #include "ui_navigation.hpp"
+#include "ui_external_items_menu_loader.hpp"
+#include "ui_app_menu.hpp"
 
 static int delayed_error = 0;
 
@@ -376,12 +378,8 @@ void EventDispatcher::dispatch(const eventmask_t events) {
         handle_switches();
     }
 
-    /*if( events & EVT_MASK_LCD_FRAME_SYNC ) {
-                blink_timer();
-        }*/
-    if (events & EVT_MASK_LCD_FRAME_SYNC) {
-        handle_lcd_frame_sync(!EventDispatcher::display_sleep);
-    }
+    // If input and VSYNC arrived in the same batch, present the new state
+    // now instead of making encoder and touch wait one more display period.
     if (!EventDispatcher::display_sleep) {
         if (events & EVT_MASK_ENCODER) {
             handle_encoder();
@@ -389,6 +387,13 @@ void EventDispatcher::dispatch(const eventmask_t events) {
 
         if (events & EVT_MASK_TOUCH) {
             handle_touch();
+        }
+    }
+    if (events & EVT_MASK_LCD_FRAME_SYNC) {
+        handle_lcd_frame_sync(!EventDispatcher::display_sleep);
+        if (!display_sleep && !(events & (EVT_MASK_TOUCH | EVT_MASK_ENCODER | EVT_MASK_SWITCHES)) &&
+            !captured_widget && ui::app_menu::can_prefetch) {
+            ui::ExternalItemsMenuLoader::warm_cache();
         }
     }
 }
@@ -455,17 +460,18 @@ void EventDispatcher::handle_shell() {
     }
 }
 
-bool EventDispatcher::touch_widget(ui::Widget* const w, ui::TouchEvent event) {
+bool EventDispatcher::touch_widget(ui::Widget* const w, const ui::TouchEvent& event, ui::Point origin) {
     if (!w->hidden()) {
+        // Accumulate each offset once. A child may extend outside its parent.
+        const auto r = w->parent_rect() + origin;
         // To achieve reverse depth ordering (last object drawn is
         // considered "top"), descend first.
         auto& children = w->children();
         for (auto it = children.rbegin(); it != children.rend(); ++it) {  // reverse, bc the lastly added will be "top" if overlaps
             const auto& child = *it;
-            if (touch_widget(child, event)) return true;
+            if (touch_widget(child, event, r.location())) return true;
         }
 
-        const auto r = w->screen_rect();
         if (r.contains(event.point)) {
             // Start can synchronously remove the target or its parent. In that
             // case stop hit testing without resuming invalid child iterators.
@@ -512,7 +518,7 @@ void EventDispatcher::on_touch_event(ui::TouchEvent event) {
     if (event.type == ui::TouchEvent::Type::Start) {
         // Hit testing already delivers Start, which may open or close a view.
         captured_widget = nullptr;
-        touch_widget(this->top_widget, event);
+        touch_widget(this->top_widget, event, {});
         return;
     }
 
@@ -539,6 +545,11 @@ void EventDispatcher::handle_lcd_frame_sync(bool screen_on) {
     if (screen_on) {  // only draw when screen is on
         static_cast<ui::SystemView*>(top_widget)->paint_overlay();
         painter.paint_widget_tree(top_widget);
+        if (ui::app_menu::awaiting_paint) {
+            const auto ticks = chTimeNow() - ui::app_menu::menu_start;
+            ui::app_menu::last_menu_ms.store(ticks * 1000 / CH_FREQUENCY, std::memory_order_relaxed);
+            ui::app_menu::awaiting_paint = false;
+        }
         portapack::backlight()->on();
     }
     if (waiting_for_frame)

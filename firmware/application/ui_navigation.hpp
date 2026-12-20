@@ -37,6 +37,7 @@
 #include "ui_menu.hpp"
 #include "ui_btngrid.hpp"
 
+
 #include "ui_rssi.hpp"
 #include "ui_channel.hpp"
 #include "ui_audio.hpp"
@@ -60,8 +61,26 @@ using namespace sd_card;
 
 namespace ui {
 
-void add_apps(NavigationView& nav, BtnGridView& grid, app_location_t loc);
-void add_external_items(NavigationView& nav, app_location_t location, BtnGridView& grid, uint8_t error_tile_pos, bool show_error_tile = true);
+// UI-only grouping. app_location_t is also part of the SD and PPMod headers.
+enum class AppCategory : uint8_t {
+    Aviation,
+    Maritime,
+    Weather,
+    Broadcast,
+    Amateur,
+    Messaging,
+    Devices,
+    Spectrum,
+    Recordings,
+    Utilities,
+    Games,
+    Settings,
+    Debug,
+};
+
+AppCategory app_category(app_location_t location, const char* name);
+const char* app_mode(app_location_t location, const char* name);
+void add_external_items(NavigationView& nav, AppCategory category, BtnGridView& grid, size_t first_app);
 
 enum modal_t {
     INFO = 0,
@@ -78,12 +97,16 @@ class AppInfo {
     Color iconColor;
     const Bitmap* icon;
     ViewFactoryBase* viewFactory;  // Never destroyed, and I believe it's ok ;) Having a unique_ptr here breaks the initializer list of appList
+    const char* hint{};            // Short examples for home folders.
+
+    bool is_folder() const { return menuLocation == HOME && id == nullptr; }
 };
 
 struct AppInfoConsole {
     const char* appCallName;
     const char* appFriendlyName;
     const app_location_t appLocation;
+    bool standalone{};  // SD .ppmp rather than .ppma
 };
 
 // One row in the app-search results list. Strings are owned copies: the
@@ -92,6 +115,8 @@ struct AppSearchEntry {
     std::string display;       // friendly name shown to the user
     ViewFactoryBase* factory;  // internal app factory, or nullptr for external/standalone
     std::string call_name;     // external/standalone file name (no extension); unused when internal
+    const char* mode{};        // Static RX/TX label, also distinguishes same-name results.
+    bool standalone{};
 };
 
 class NavigationView : public View {
@@ -134,6 +159,7 @@ class NavigationView : public View {
         bool compact = false);
 
     void focus() override;
+    void paint(Painter& painter) override;
 
     /* Sets the 'on_pop' handler for the current view.
      * Returns true if the handler was bound successfully. */
@@ -158,7 +184,7 @@ class NavigationView : public View {
     // 'call_name' is an external/standalone app file name (no extension).
     // Arguments are taken by value on purpose: home() below frees the results
     // view (and the button that called this), so nothing here may touch it.
-    void launch_search_entry(ViewFactoryBase* factory, std::string call_name);
+    void launch_search_entry(ViewFactoryBase* factory, std::string call_name, bool standalone);
 
    private:
     struct ViewState {
@@ -193,19 +219,17 @@ class StatusTray : public View {
     StatusTray(const StatusTray&) = delete;
     StatusTray& operator=(const StatusTray&) = delete;
 
-    void add_button(ImageButton* child);
     void add(Widget* child);
+    void next_group();
     void update_layout();
     void clear();
     void paint(Painter& painter) override;
-    uint8_t width() { return width_; };
 
    private:
     static constexpr uint8_t height = 16;
-    // This control grow to the left, so keep
-    // track of the right edge.
+    // The right edge stays fixed as the tray grows to the left.
     const Point pos_{};
-    uint8_t width_{};
+    uint16_t group_starts_{};
 };
 
 class SystemStatusView : public View {
@@ -222,16 +246,11 @@ class SystemStatusView : public View {
     void paint(Painter& painter) override;
 
    private:
-    static constexpr auto default_title = "";
-    bool batt_was_inited = false;  // if the battery was off on tart, but later turned on.
+    bool batt_was_inited = false;  // The battery may appear after startup.
     bool batt_info_up = false;     // to prevent show multiple batt info dialog
     bool sd_info_up = false;       // to prevent show multiple sd info dialog
 
     NavigationView& nav_;
-
-    Rectangle backdrop{
-        {UI_POS_X(0), UI_POS_Y(0), ui::screen_width, 16},
-        Theme::getInstance()->bg_dark->background};
 
     ImageButton button_back{
         {0, UI_POS_Y(0), 12 * 8, 16},  // Back button also covers the title for easier touch.
@@ -239,10 +258,12 @@ class SystemStatusView : public View {
         Theme::getInstance()->bg_dark->foreground,
         Theme::getInstance()->bg_dark->background};
 
-    Text title{
-        {20, 0, 14 * 8, 1 * 16},
-        default_title,
+    class StatusTitle : public Text {
+       public:
+        using Text::Text;
+        void paint(Painter& painter) override;
     };
+    StatusTitle title{{20, 0, 14 * 8, 16}, "MAYHEM"};
 
     ImageButton button_title{
         {2, 0, 80, 16},
@@ -304,7 +325,7 @@ class SystemStatusView : public View {
         Theme::getInstance()->bg_dark->background};
 
     ImageButton button_clock_status{
-        {0, UI_POS_Y(0), 8, 1 * 16},
+        {0, UI_POS_Y(0), 16, 16},
         &bitmap_icon_clk_int,
         Theme::getInstance()->fg_light->foreground,
         Theme::getInstance()->bg_dark->background};
@@ -312,8 +333,8 @@ class SystemStatusView : public View {
     SDCardStatusView sd_card_status_view{
         {0, UI_POS_Y(0), 2 * 8, 1 * 16}};
 
-    BatteryTextField battery_text{{0, 0, 2 * 8, 1 * 16}, 102};
-    BatteryIcon battery_icon{{0, 0, 10, 1 * 16}, 102};
+    BatteryTextField battery_text{{0, 0, 25, 16}, 102};
+    BatteryIcon battery_icon{{0, 0, 16, 16}, 102};
 
     void on_converter();
     void on_bias_tee();
@@ -361,12 +382,7 @@ class InformationView : public View {
     void paint(Painter& painter) override;
 
    private:
-    // static constexpr auto version_string = "v1.4.4"; // This is commented out as we are now setting the version via ENV (VERSION_STRING=v1.0.0)
     NavigationView& nav_;
-
-    Rectangle backdrop{
-        {0, 0, screen_width, 16},
-        Theme::getInstance()->bg_darker->background};
 
     // Visual hint that the info bar starts an app search when tapped.
     Image search_icon{
@@ -375,12 +391,10 @@ class InformationView : public View {
         Theme::getInstance()->fg_light->foreground,
         Theme::getInstance()->bg_darker->background};
 
-    Text version{
-        {18, 0, 9 * 8, 16},  // 9 chars keeps room for the "FLASH ERR" indicator; right edge unchanged from before the icon
-        VERSION_STRING};
+    Text search_label{{20, 0, 6 * 8, 16}, "Search"};
 
     LiveDateTime ltime{
-        {screen_width - 19 * 8, 0, 19 * 8, 16}};
+        {screen_width - 19 * 8 - 4, 0, 19 * 8, 16}};
 };
 
 class SplashScreenView : public View {
@@ -400,64 +414,13 @@ class SplashScreenView : public View {
     void get_random_splash_file(std::filesystem::path& path);
 };
 
-class ReceiversMenuView : public BtnGridView {
-   public:
-    ReceiversMenuView(NavigationView& nav);
-    std::string title() const override { return "Receive"; };
-
-   private:
-    NavigationView& nav_;
-    void on_populate() override;
-};
-
-class TransmittersMenuView : public BtnGridView {
-   public:
-    TransmittersMenuView(NavigationView& nav);
-    std::string title() const override { return "Transmit"; };
-
-   private:
-    NavigationView& nav_;
-    void on_populate() override;
-};
-
-class TransceiversMenuView : public BtnGridView {
-   public:
-    TransceiversMenuView(NavigationView& nav);
-    std::string title() const override { return "Transceiver"; };
-
-   private:
-    NavigationView& nav_;
-    void on_populate() override;
-};
-
-class UtilitiesMenuView : public BtnGridView {
-   public:
-    UtilitiesMenuView(NavigationView& nav);
-    std::string title() const override { return "Utilities"; };
-
-   private:
-    NavigationView& nav_;
-    void on_populate() override;
-};
-
-class GamesMenuView : public BtnGridView {
-   public:
-    GamesMenuView(NavigationView& nav);
-    std::string title() const override { return "Games"; };
-
-   private:
-    NavigationView& nav_;
-    void on_populate() override;
-};
-
 class SystemMenuView : public BtnGridView {
    public:
     SystemMenuView(NavigationView& nav);
+    bool on_keyboard(KeyboardEvent event) override;
 
    private:
-    NavigationView& nav_;
     void on_populate() override;
-    void hackrf_mode(NavigationView& nav);
 };
 
 // Pick-list of apps matching an app-search query. Reuses the button grid so it
@@ -468,7 +431,6 @@ class AppSearchResultsView : public BtnGridView {
     std::string title() const override { return "Search"; };
 
    private:
-    NavigationView& nav_;
     std::vector<AppSearchEntry> entries_;
     void on_populate() override;
 };

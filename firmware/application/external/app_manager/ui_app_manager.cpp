@@ -159,7 +159,7 @@ void AppManagerView::refresh_list() {
 
         menu_view.add_item({app.appFriendlyName + std::string(is_autostart ? padding(app.appFriendlyName) : ""),
                             ui::Color::light_grey(),
-                            &bitmap_icon_sdcard,
+                            &bitmap_sd_card_ok,
                             [this, app_id = std::string(app.appCallName != nullptr ? app.appCallName : "")](KeyEvent) {
                                 button_hide_unhide.focus();
                             }});

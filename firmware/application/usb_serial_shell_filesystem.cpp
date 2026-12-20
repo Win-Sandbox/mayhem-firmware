@@ -20,6 +20,7 @@
  */
 
 #include "usb_serial_shell_filesystem.hpp"
+#include "ui_external_items_menu_loader.hpp"
 
 #include <memory>
 #include "usb_serial_device_to_host.h"
@@ -31,6 +32,7 @@
 #include "crc.hpp"
 
 static File* shell_file = nullptr;
+static bool shell_file_modified = false;
 
 static bool report_on_error(BaseSequentialStream* chp, File::Error& error) {
     if (error.ok() == false) {
@@ -128,11 +130,11 @@ void cmd_sd_filesize(BaseSequentialStream* chp, int argc, char* argv[]) {
         return;
     }
     auto path = path_from_string8((char*)full_fn_from_args(argc, argv).c_str());
-    FILINFO res;
-    auto stat = f_stat(path.tchar(), &res);
+    auto res = std::make_unique<FILINFO>();
+    auto stat = f_stat(path.tchar(), res.get());
     if (report_on_error(chp, stat)) return;
 
-    chprintf(chp, "%lu\r\n", res.fsize);
+    chprintf(chp, "%lu\r\n", res->fsize);
     chprintf(chp, "ok\r\n");
 }
 
@@ -148,11 +150,14 @@ void cmd_sd_open(BaseSequentialStream* chp, int argc, char* argv[]) {
     }
 
     auto path = path_from_string8((char*)full_fn_from_args(argc, argv).c_str());
+    shell_file_modified = false;
+    ui::ExternalItemsMenuLoader::usb_file_activity(true);
     shell_file = new File();
     auto error = shell_file->open(path, false, true);
     if (report_on_error(chp, error)) {
         delete shell_file;
         shell_file = nullptr;
+        ui::ExternalItemsMenuLoader::usb_file_activity(false);
         return;
     }
 
@@ -191,10 +196,10 @@ void cmd_sd_close(BaseSequentialStream* chp, int argc, char* argv[]) {
     }
 
     auto error = shell_file->sync();
-    if (report_on_error(chp, error)) return;
-
     delete shell_file;
     shell_file = nullptr;
+    ui::ExternalItemsMenuLoader::usb_file_activity(false, shell_file_modified);
+    if (report_on_error(chp, error)) return;
 
     chprintf(chp, "ok\r\n");
 }
@@ -212,6 +217,7 @@ void cmd_sd_truncate(BaseSequentialStream* chp, int argc, char* argv[]) {
         return;
     }
 
+    shell_file_modified = true;
     auto error = shell_file->truncate();
     if (report_on_error(chp, error)) return;
 
@@ -344,6 +350,7 @@ void cmd_sd_write(BaseSequentialStream* chp, int argc, char* argv[]) {
         }
     }
 
+    shell_file_modified = true;
     char buffer[3] = {0, 0, 0};
 
     for (size_t i = 0; i < data_string_len / 2; i++) {
@@ -375,6 +382,7 @@ void cmd_sd_write_binary(BaseSequentialStream* chp, int argc, char* argv[]) {
 
     uint8_t buffer[USB_BULK_BUFFER_SIZE];
 
+    shell_file_modified = true;
     do {
         size_t bytes_to_read = size > USB_BULK_BUFFER_SIZE ? USB_BULK_BUFFER_SIZE : size;
         size_t bytes_read = chSequentialStreamRead(chp, &buffer[0], bytes_to_read);

@@ -70,18 +70,18 @@ void MenuItemView::paint(Painter& painter) {
     const int margin_x = char_width / 2;
     const bool active = highlighted() && (parent()->has_focus() || keep_highlight);
 
-    const Color bg_color = active ? chrome.elevated : chrome.canvas;
-    const Color text_color = active ? chrome.accent_bright : chrome.text;
-    const Color size_color = active ? chrome.accent_bright : chrome.text_dim;
-    Color icon_color = active ? chrome.accent_bright : item->color;
-
-    // Items may use the background colour as their own colour; keep the icon visible.
+    // Use the same inverse selection as the app grid. Embedded colour
+    // escapes require a dark background to keep their own colours readable.
+    const bool inverse = active && item->text.find('\x1B') == std::string::npos;
+    const Color bg_color = inverse ? chrome.accent : active ? chrome.elevated
+                                                            : chrome.surface;
+    const Color text_color = inverse ? Color::black() : active ? chrome.accent_bright
+                                                               : chrome.text;
+    const Color size_color = inverse ? Color::black() : chrome.text_dim;
+    Color icon_color = active ? text_color : item->color;
     if (icon_color.v == bg_color.v) icon_color = text_color;
 
-    // Icon rows keep the label clear of the icon; plain rows clear of the focus bar plus a gap.
-    constexpr int bar_width = 3;
-    constexpr int bar_gap = 3;
-    const int offset_x = item->bitmap ? 26 : (bar_width + bar_gap);
+    const int offset_x = item->bitmap ? 26 : 6;
     const int text_x = rect.left() + offset_x;
     const int text_y = rect.top() + (rect.height() - line_height) / 2;
 
@@ -116,14 +116,13 @@ void MenuItemView::paint(Painter& painter) {
         name_rect = {text_x, text_y, static_cast<int>(display_name.length()) * char_width, line_height};
     }
 
-    Rect body = rect;
-    if (active) {
-        painter.draw_hline({rect.left(), rect.top()}, rect.width(), chrome.accent_bright);
-        painter.draw_hline({rect.left(), rect.bottom() - 1}, rect.width(), chrome.accent);
-
-        // Same 3px bar with and without icon; the label starts at offset_x >= bar_width + gap in both.
-        painter.fill_rectangle({rect.left(), rect.top() + 1, bar_width, rect.height() - 2}, chrome.accent);
-        body = {rect.left() + bar_width, rect.top() + 1, rect.width() - bar_width, rect.height() - 2};
+    // Keep a one-pixel rule between adjacent rows. A small gutter marker
+    // distinguishes focus even when the label contains colour escapes.
+    Rect body{rect.left(), rect.top(), rect.width(), rect.height() - 1};
+    painter.draw_hline({rect.left(), rect.bottom() - 1}, rect.width(), chrome.border_muted);
+    if (active && !inverse) {
+        painter.fill_rectangle({rect.left(), rect.top(), 2, body.height()}, chrome.accent);
+        body = {rect.left() + 2, rect.top(), rect.width() - 2, body.height()};
     }
 
     painter.fill_rectangle_except(body, name_rect, bg_color);
@@ -131,7 +130,7 @@ void MenuItemView::paint(Painter& painter) {
     if (item->bitmap && rect.width() >= 4 + item->bitmap->size.width() &&
         rect.height() >= 4 + item->bitmap->size.height()) {
         painter.draw_bitmap(
-            {rect.left() + 4, rect.top() + 4},
+            {rect.left() + 4, rect.top() + (rect.height() - item->bitmap->size.height()) / 2},
             *item->bitmap,
             icon_color,
             bg_color);

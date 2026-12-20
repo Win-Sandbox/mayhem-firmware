@@ -29,14 +29,17 @@
 namespace ui {
 namespace nx_splash {
 
-// Full static boot screen: canvas, dashed frame with the title/version/footer
-// embedded in it, wing logo and wordmark.
+// Full static boot screen: graphite canvas, thin rounded rules, header/version,
+// central Nextorix mark (from ui_nx_mark.hpp), wordmark, scope
+// frame, boot log panel and progress track.
 void draw_background(Painter& painter);
 void draw_background(Painter& painter, Rect area);
 
-// Boot log lines and "BOOT" segmented bar with percentage for percent (0..100).
-// The full-screen boot sequence supplies 20, 40, 60, 80 and 100 in order.
-// The explicit-area overload paints every completed step in a single pass.
+// Incremental boot log steps (20/40/60/80/100), progress waveform
+// and segmented progress bar for percent (0..100).
+// The full-screen boot sequence updates incrementally; the explicit-area
+// overload paints all completed steps in a single pass and shows the tap/press
+// prompt at 100%.
 void draw_progress(Painter& painter, uint8_t percent);
 void draw_progress(Painter& painter, uint8_t percent, Rect area);
 

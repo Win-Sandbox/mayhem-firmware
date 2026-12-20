@@ -42,85 +42,66 @@
 
 namespace ui {
 
+class NavigationView;
+
 struct GridItem {
     std::string text;
     ui::Color color;
     const Bitmap* bitmap;
     std::function<void(void)> on_select;
-
-    // TODO: Prevent default-constructed GridItems.
+    const char* detail{};  // Static home subtitle or app mode.
 };
-
-void load_blacklist();
 
 class BtnGridView : public View {
    public:
-    BtnGridView(Rect new_parent_rect = {0, 0, screen_width, screen_height - 16}, bool keep_highlight = false);
-
+    enum class Layout { Home,
+                        Category,
+                        List };
+    explicit BtnGridView(NavigationView& nav, Layout layout = Layout::List);
     ~BtnGridView();
 
-    void add_items(std::initializer_list<GridItem> new_items, bool inhibit_update = false);
-    void add_item(const GridItem& new_item, bool inhibit_update = false);
-    void insert_item(const GridItem& new_item, size_t position, bool inhibit_update = false);
-    void set_max_rows(int rows);
-    int rows();
-    void clear();
+    // Populated as a batch. Only the current page needs widgets.
+    void add_items(std::initializer_list<GridItem> new_items);
+    void add_item(GridItem new_item);
+    void insert_item(GridItem new_item, size_t position);
+    size_t item_count() const { return menu_items.size(); }
+    void sort_apps(size_t first);
 
-    NewButton* item_view(size_t index) const;
-
-    bool show_arrows{true};  // flag used to hide arrows in main menu
-    void show_arrows_enabled(bool enabled);
-
-    bool set_highlighted(int32_t new_value, bool force_update = false);
-    uint32_t highlighted_index();
-
-    void set_parent_rect(const Rect new_parent_rect) override;
-    bool arrow_up_enabled{false};
-    bool arrow_down_enabled{false};
-    void set_arrow_up_enabled(bool enabled);
-    void set_arrow_down_enabled(bool enabled);
-    void show_hide_arrows();
+    void set_parent_rect(Rect new_parent_rect) override;
+    void paint(Painter& painter) override;
+    static void animate_focus(Painter& painter);
     void on_focus() override;
-    void on_blur() override;
     void on_show() override;
     void on_hide() override;
-    bool on_key(const KeyEvent event) override;
-    bool on_encoder(const EncoderEvent event) override;
-    bool blacklisted_app(GridItem new_item);
-
-    void reload_items();
-    void update_items();
-    void set_btn_height_fixed(uint8_t h) {
-        button_h = h;
-    }
-
-    void page_up();
-    void page_down();
+    bool on_key(KeyEvent event) override;
+    bool on_keyboard(KeyboardEvent event) override;
+    bool on_encoder(EncoderEvent event) override;
 
    protected:
+    NavigationView& nav_;
     virtual void on_populate() = 0;
 
    private:
-    int rows_{3};
-    bool keep_highlight{false};
-
+    class Cell;
+    const Layout layout_;
+    bool is_home() const { return layout_ == Layout::Home; }
     std::vector<GridItem> menu_items{};
-    std::vector<std::unique_ptr<NewButton>> menu_item_views{};
-
-    Button button_pgup{
-        {0, 1324, 120, 16},
-        "       "};
-
-    Button button_pgdown{
-        {121, 1324, 119, 16},
-        "         "};
-
-    int button_w = screen_width / rows_;
-    int button_h = 48;
-    size_t displayed_max{0};
+    // One allocation per visible page. Attached cells must never move.
+    std::unique_ptr<Cell[]> cells_{};
+    size_t cell_count_{0};
+    Button button_pgup{{}, "< Prev"};
+    Button button_pgdown{{}, "Next >"};
     size_t highlighted_item{0};
     size_t offset{0};
     SignalToken sd_card_status_signal_token{};
+
+    void release_cells();
+    void layout();
+    void reload_items();
+    void update_items();
+    bool set_highlighted(int32_t index, bool refresh = false);
+    bool change_page(int direction);
+    void select();
 };
 
 } /* namespace ui */

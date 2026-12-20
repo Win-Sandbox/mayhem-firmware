@@ -3435,9 +3435,7 @@ void MAX2831DebugView::refresh() {
 /* DebugPeripheralsMenuView **********************************************/
 
 DebugPeripheralsMenuView::DebugPeripheralsMenuView(NavigationView& nav)
-    : nav_(nav) {
-    set_max_rows(2);  // allow wider buttons
-}
+    : BtnGridView{nav} {}
 
 void DebugPeripheralsMenuView::on_populate() {
 #ifdef PRALINE
@@ -3462,14 +3460,12 @@ void DebugPeripheralsMenuView::on_populate() {
         add_item(
             {"MAX17055", Theme::getInstance()->fg_darkcyan->foreground, &bitmap_icon_peripherals_details, [this]() { nav_.push<RegistersView>("MAX17055", RegistersWidgetConfig{CT_MAX17055, 256, 16, 16}); }});
     }
-    set_max_rows(2);  // allow wider buttons
 }
 
 /* DebugReboot **********************************************/
 
-DebugReboot::DebugReboot(NavigationView& nav) {
-    (void)nav;
-
+DebugReboot::DebugReboot(NavigationView& nav)
+    : BtnGridView{nav} {
     LPC_RGU->RESET_CTRL[0] = (1 << 0);
 
     while (1)
@@ -3482,17 +3478,13 @@ void DebugReboot::on_populate() {
 /* DebugMenuView *********************************************************/
 
 DebugMenuView::DebugMenuView(NavigationView& nav)
-    : nav_(nav) {
-    set_max_rows(2);  // allow wider buttons
-}
+    : BtnGridView{nav} {}
 
 #ifdef PRALINE
 /* PralineDebugMenuView *************************************************/
 
 PralineDebugMenuView::PralineDebugMenuView(NavigationView& nav)
-    : nav_(nav) {
-    set_max_rows(2);  // Allows wider buttons for descriptive titles
-}
+    : BtnGridView{nav} {}
 
 void PralineDebugMenuView::on_populate() {
     if (portapack::persistent_memory::show_gui_return_icon()) {
@@ -3534,7 +3526,7 @@ void DebugMenuView::on_populate() {
         {"Memory Dump", ui::Theme::getInstance()->fg_darkcyan->foreground, &bitmap_icon_memory, [this]() { nav_.push<DebugMemoryDumpView>(); }},
         {"Peripherals", ui::Theme::getInstance()->fg_darkcyan->foreground, &bitmap_icon_peripherals, [this]() { nav_.push<DebugPeripheralsMenuView>(); }},
         {"Pers. Memory", ui::Theme::getInstance()->fg_darkcyan->foreground, &bitmap_icon_memory, [this]() { nav_.push<DebugPmemView>(); }},
-        {"SD Card", ui::Theme::getInstance()->fg_darkcyan->foreground, &bitmap_icon_sdcard, [this]() { nav_.push<SDCardDebugView>(); }},
+        {"SD Card", ui::Theme::getInstance()->fg_darkcyan->foreground, &bitmap_sd_card_ok, [this]() { nav_.push<SDCardDebugView>(); }},
         {"Touch Test", ui::Theme::getInstance()->fg_darkcyan->foreground, &bitmap_icon_notepad, [this]() { nav_.push<DebugScreenTest>(); }},
         {"Reboot", ui::Theme::getInstance()->fg_darkcyan->foreground, &bitmap_icon_setup, [this]() { nav_.push<DebugReboot>(); }},
         {"Ext Module", ui::Theme::getInstance()->fg_darkcyan->foreground, &bitmap_icon_peripherals_details, [this]() { nav_.push<ExternalModuleView>(); }},
@@ -3545,8 +3537,8 @@ void DebugMenuView::on_populate() {
             {"Battery", ui::Theme::getInstance()->fg_darkcyan->foreground, &bitmap_icon_batt_icon, [this]() { nav_.push<BatteryCapacityView>(); }});
     }
 
-    for (auto const& gridItem : ExternalItemsMenuLoader::load_external_items(app_location_t::DEBUG, nav_)) {
-        add_item(gridItem);
+    for (auto& gridItem : ExternalItemsMenuLoader::load_external_items(AppCategory::Debug, nav_)) {
+        add_item(std::move(gridItem));
     };
 }
 

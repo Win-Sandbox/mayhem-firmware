@@ -139,7 +139,7 @@ class EventDispatcher {
     void handle_usb_transfer();
     void handle_shell();
 
-    bool touch_widget(ui::Widget* const w, ui::TouchEvent event);
+    bool touch_widget(ui::Widget* w, const ui::TouchEvent& event, ui::Point origin);
 
     friend class ui::Widget;  // Cancel touch capture before a subtree detaches.
     ui::Widget* captured_widget{nullptr};

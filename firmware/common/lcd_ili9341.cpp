@@ -497,21 +497,17 @@ void ILI9341::wake(bool hw_sleep) {
 }
 
 void ILI9341::fill_rectangle(ui::Rect r, const ui::Color c) {
-    const auto r_clipped = r.intersect(screen_rect());
-    if (!r_clipped.is_empty()) {
-        lcd_start_ram_write(r_clipped);
-        size_t count = r_clipped.width() * r_clipped.height();
-        io.lcd_write_pixels(c, count);
-    }
+    const auto clipped = r.intersect(screen_rect());
+    if (clipped.is_empty()) return;
+    lcd_start_ram_write(clipped);
+    const size_t count = clipped.width() * clipped.height();
+    // Same bus timing for all fills. The existing eight-pixel writer handles
+    // tails as well, including single-pixel rules and odd-sized rectangles.
+    io.lcd_write_pixels_unrolled8(c, count);
 }
 
 void ILI9341::fill_rectangle_unrolled8(ui::Rect r, const ui::Color c) {
-    const auto r_clipped = r.intersect(screen_rect());
-    if (!r_clipped.is_empty()) {
-        lcd_start_ram_write(r_clipped);
-        size_t count = r_clipped.width() * r_clipped.height();
-        io.lcd_write_pixels_unrolled8(c, count);
-    }
+    fill_rectangle(r, c);
 }
 
 void ILI9341::render_line(const ui::Point p, const uint16_t count, const ui::Color* line_buffer) {
@@ -658,12 +654,40 @@ bool ILI9341::draw_bmp_from_sdcard_file(const ui::Point p, const std::filesystem
     if (result.is_valid())
         return false;
 
-    bmpimage.seek(file_pos);
     auto read_size = bmpimage.read(&bmp_header, sizeof(bmp_header));
+    if (!read_size || read_size.value() != sizeof(bmp_header)) return false;
     if (!((bmp_header.signature == 0x4D42) &&                               // "BM" Signature
           (bmp_header.planes == 1) &&                                       // Seems always to be 1
           (bmp_header.compression == 0 || bmp_header.compression == 3))) {  // No compression
         return false;
+    }
+
+    // A native RGB565 splash can go straight from the SD card into the LCD
+    // scanline buffer. No per-pixel conversion or repeated seeks. Only use
+    // this path for explicit RGB565 masks and rows without BMP padding.
+    if (bmp_header.bpp == 16 && bmp_header.compression == 3 && bmp_header.BIH_size == 40 &&
+        bmp_header.width && !(bmp_header.width & 1) && bmp_header.width <= 320 &&
+        bmp_header.width <= screen_width && bmp_header.height > 0 &&
+        bmp_header.height <= screen_height - 16 - p.y() && p.x() == 0 && p.y() >= 0) {
+        uint32_t masks[3]{};
+        const auto mask_read = bmpimage.read(masks, sizeof(masks));
+        if (!mask_read || mask_read.value() != sizeof(masks)) return false;
+        if (masks[0] == 0xf800 && masks[1] == 0x07e0 && masks[2] == 0x001f) {
+            static_assert(sizeof(ui::Color) == 2);
+            const auto bytes = bmp_header.width * sizeof(ui::Color);
+            if (bmp_header.image_data < sizeof(bmp_header) + sizeof(masks) ||
+                bmpimage.size() < static_cast<uint64_t>(bmp_header.image_data) + bytes * bmp_header.height ||
+                !bmpimage.seek(bmp_header.image_data))
+                return false;
+            const int x = (screen_width - bmp_header.width) / 2;
+            for (int row = bmp_header.height - 1; row >= 0; --row) {
+                const auto line = bmpimage.read(line_buffer, bytes);
+                if (!line || line.value() != bytes) return false;
+                render_line({x, p.y() + 16 + row}, bmp_header.width, line_buffer);
+            }
+            return true;
+        }
+        if (!bmpimage.seek(sizeof(bmp_header))) return false;
     }
 
     switch (bmp_header.bpp) {
@@ -865,64 +889,43 @@ void ILI9341::draw_bitmap(
     const ui::Color foreground,
     const ui::Color background,
     uint8_t zoom_level) {
-    if (zoom_level <= 1) {
-        // Not a transparent background
-        if (ui::Color::magenta().v != background.v) {
-            lcd_start_ram_write(p, size);
+    if (size.width() <= 0 || size.height() <= 0) return;
+    const bool transparent = background.v == ui::Color::magenta().v;
+    if (zoom_level <= 1 && !transparent) {
+        lcd_start_ram_write(p, size);
 
-            const size_t count = size.width() * size.height();
-            size_t i = 0;
-            for (; i + 8 <= count; i += 8) {
-                uint32_t bits = pixels[i >> 3];
-                for (size_t b = 0; b < 8; b++) {
-                    io.lcd_write_pixel((bits & 1U) ? foreground : background);
-                    bits >>= 1;
-                }
-            }
-            for (; i < count; i++) {
-                const auto pixel = pixels[i >> 3] & (1U << (i & 0x7));
-                io.lcd_write_pixel(pixel ? foreground : background);
-            }
-        } else {
-            // transparent bg
-            int x = p.x();
-            int y = p.y();
-            int maxX = x + size.width();
-            const size_t count = size.width() * size.height();
-            for (size_t i = 0; i < count; i++) {
-                const auto pixel = pixels[i >> 3] & (1U << (i & 0x7));
-                if (pixel) {
-                    if (x <= screen_width && y <= screen_height) draw_pixel(ui::Point(x, y), foreground);
-                }
-                // move to next px
-                x++;
-                if (x >= maxX) {
-                    x = p.x();
-                    y++;
-                }
+        const size_t count = size.width() * size.height();
+        size_t i = 0;
+        for (; i + 8 <= count; i += 8) {
+            uint32_t bits = pixels[i >> 3];
+            for (size_t b = 0; b < 8; b++) {
+                io.lcd_write_pixel((bits & 1U) ? foreground : background);
+                bits >>= 1;
             }
         }
-    } else {  // zoom
+        for (; i < count; i++) {
+            const auto pixel = pixels[i >> 3] & (1U << (i & 0x7));
+            io.lcd_write_pixel(pixel ? foreground : background);
+        }
+        return;
+    }
 
-        // dot to square
-        for (int y = 0; y < size.height(); y++) {
-            for (int x = 0; x < size.width(); x++) {
-                // pos
-                size_t bit_index = y * size.width() + x;
-                int byte_index = bit_index >> 3;
-                int bit_pos = bit_index & 0x7;
-
-                // val
-                const auto pixel = pixels[byte_index] & (1U << bit_pos);
-                /*                 ^ the byte_index-th bit AKA current bit
-                                                         ^ current px in current byte*/
-
-                if (pixel || background.v != ui::Color::magenta().v) {
-                    fill_rectangle(
-                        {p.x() + x * zoom_level, p.y() + y * zoom_level,
-                         zoom_level, zoom_level},
-                        pixel ? foreground : background);
-                }
+    // Stream each horizontal run through a single LCD window. Bitmap rows
+    // are packed continuously, including fonts with a non-byte-aligned width.
+    const int scale = zoom_level > 1 ? zoom_level : 1;
+    size_t bit = 0;
+    for (int y = 0; y < size.height(); ++y) {
+        int x = 0;
+        while (x < size.width()) {
+            const int start = x;
+            const bool ink = pixels[bit >> 3] & (1U << (bit & 7));
+            do {
+                ++x;
+                ++bit;
+            } while (x < size.width() && static_cast<bool>(pixels[bit >> 3] & (1U << (bit & 7))) == ink);
+            if (ink || !transparent) {
+                fill_rectangle({p.x() + start * scale, p.y() + y * scale, (x - start) * scale, scale},
+                               ink ? foreground : background);
             }
         }
     }

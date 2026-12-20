@@ -36,8 +36,11 @@
 #include "ui_encoders.hpp"
 #include "ui_fileman.hpp"
 #include "ui_flash_utility.hpp"
+#include "ui_font_fixed_5x8.hpp"
 #include "ui_font_fixed_8x16.hpp"
 #include "ui_nx_splash.hpp"
+#include "ui_panels.hpp"
+#include "ui_app_menu.hpp"
 #include "ui_freqman.hpp"
 #include "ui_iq_trim.hpp"
 #include "ui_looking_glass_app.hpp"
@@ -92,6 +95,7 @@
 
 #include "i2cdev_max17055.hpp"
 
+#include <algorithm>
 #include <locale>
 #include <codecvt>
 #include <iterator>
@@ -190,19 +194,210 @@ std::unique_ptr<View> ViewFactory<MicTXView>::produce(NavigationView& nav) const
 }
 #endif
 
+// Match validated header names so renaming a file or changing FAT case has
+// no effect. System menus retain their original meaning even on collisions.
+AppCategory app_category(app_location_t location, const char* name) {
+    using C = AppCategory;
+    switch (location) {
+        case SETTINGS:
+            return C::Settings;
+        case DEBUG:
+            return C::Debug;
+        case GAMES:
+            return C::Games;
+        default:
+            break;
+    }
+    static constexpr struct {
+        const char* name;
+        C category;
+    } routes[] = {
+        {"ADS-B", C::Aviation},
+        {"ACARS", C::Aviation},
+        {"VDL2 RX", C::Aviation},
+        {"VOR RX", C::Aviation},
+        {"UAT RX", C::Aviation},
+        {"SELCAL RX", C::Aviation},
+        {"Drone RID", C::Aviation},
+        {"FPV DETECT", C::Aviation},
+        {"ADSB-TX", C::Aviation},
+        {"VOR TX", C::Aviation},
+
+        {"AIS", C::Maritime},
+        {"AIS Boats", C::Maritime},
+        {"EPIRB RX", C::Maritime},
+        {"EPIRB TX", C::Maritime},
+        {"WeFax", C::Maritime},
+
+        {"Weather", C::Weather},
+        {"Radiosnde", C::Weather},
+        {"Horus", C::Weather},
+        {"NOAA APT", C::Weather},
+        {"SAME TX", C::Weather},
+        {"GPSSim", C::Weather},
+
+        {"Audio", C::Broadcast},
+        {"Radio", C::Broadcast},
+        {"DAB+ RX", C::Broadcast},
+        {"RDS", C::Broadcast},
+        {"RDS RX", C::Broadcast},
+        {"Analog TV", C::Broadcast},
+        {"SubCar", C::Broadcast},
+        {"gfxEQ", C::Broadcast},
+        {"Soundbrd", C::Broadcast},
+        {"Mic", C::Broadcast},
+
+        {"APRS", C::Amateur},
+        {"APRS TX", C::Amateur},
+        {"FT8", C::Amateur},
+        {"WSPR", C::Amateur},
+        {"Morse", C::Amateur},
+        {"Morse TX", C::Amateur},
+        {"RTTY", C::Amateur},
+        {"SSTV", C::Amateur},
+        {"SSTV RX", C::Amateur},
+        {"Fox hunt", C::Amateur},
+        {"KISS TNC", C::Amateur},
+        {"CW Studio", C::Amateur},
+
+        {"POCSAG", C::Messaging},
+        {"POCSG TX", C::Messaging},
+        {"FLEX RX", C::Messaging},
+        {"FLEX TX", C::Messaging},
+        {"2-Tone RX", C::Messaging},
+        {"2-Tone TX", C::Messaging},
+        {"AFSK", C::Messaging},
+        {"SubGhz Chat", C::Messaging},
+        {"File Share", C::Messaging},
+        {"Tetra", C::Messaging},
+        {"P25 TX", C::Messaging},
+        {"MDC-1200 TX", C::Messaging},
+        {"BurgerPgr", C::Messaging},
+        {"BHT TX", C::Messaging},
+        {"CVS Spam", C::Messaging},
+
+        {"BLE Rx", C::Devices},
+        {"BLE Tx", C::Devices},
+        {"SubGhzD", C::Devices},
+        {"TPMS RX", C::Devices},
+        {"TPMS TX", C::Devices},
+        {"ERT Meter", C::Devices},
+        {"WMBus RX", C::Devices},
+        {"NRF", C::Devices},
+        {"Remote", C::Devices},
+        {"OOK", C::Devices},
+        {"OOKEditor", C::Devices},
+        {"TouchTune", C::Devices},
+        {"FlipperTx", C::Devices},
+        {"Keyfob", C::Devices},
+        {"LGE", C::Devices},
+        {"Security+", C::Devices},
+        {"TEDI/LCR", C::Devices},
+        {"KeeLoq TX", C::Devices},
+        {"Adult Toys", C::Devices},
+        {"BLESpam", C::Devices},
+        {"OOKBrute", C::Devices},
+
+        {"Recon", C::Spectrum},
+        {"Search", C::Spectrum},
+        {"Looking Glass", C::Spectrum},
+        {"Scanner", C::Spectrum},
+        {"Spectrum", C::Spectrum},
+        {"Level", C::Spectrum},
+        {"SigHunter", C::Spectrum},
+        {"ProtoView", C::Spectrum},
+        {"Detector", C::Spectrum},
+        {"Time Sink", C::Spectrum},
+        {"LTE Scan", C::Spectrum},
+        {"GSM Scan", C::Spectrum},
+        {"Signal gen", C::Spectrum},
+        {"S.Painter", C::Spectrum},
+        {"Hopper", C::Spectrum},
+        {"Jammer", C::Spectrum},
+
+        {"Capture", C::Recordings},
+        {"Replay", C::Recordings},
+        {"IQ Trim", C::Recordings},
+        {"PlaylistEdit", C::Recordings},
+        {"WAV Viewer", C::Recordings},
+    };
+    for (const auto& route : routes)
+        if (strcmp(route.name, name) == 0) return route.category;
+
+    // Uncategorised third-party apps (including HOME) remain reachable here.
+    return C::Utilities;
+}
+
+const char* app_mode(app_location_t location, const char* name) {
+    switch (location) {
+        case RX:
+            return "RX";
+        case TX:
+            return "TX";
+        case TRX:
+            return "TRX";
+        case HOME:
+            if (strcmp(name, "Replay") == 0 || strcmp(name, "Remote") == 0) return "TX";
+            if (strcmp(name, "Recon") == 0 || strcmp(name, "Capture") == 0 || strcmp(name, "Looking Glass") == 0) return "RX";
+            break;
+        default:
+            break;
+    }
+    return nullptr;
+}
+
+namespace {
+class CategoryMenuView final : public BtnGridView {
+   public:
+    CategoryMenuView(NavigationView& nav, AppCategory category, std::string_view name)
+        : BtnGridView{nav, Layout::Category}, category_{category}, name_{name} {}
+    std::string title() const override { return std::string{name_}; }
+
+   private:
+    const AppCategory category_;
+    const std::string_view name_;
+    void on_populate() override;
+};
+
+class CategoryFactory final : public ViewFactoryBase {
+   public:
+    CategoryFactory(AppCategory category, const char* name)
+        : category_{category}, name_{name} {}
+    std::unique_ptr<View> produce(NavigationView& nav) const override {
+        return std::make_unique<CategoryMenuView>(nav, category_, name_);
+    }
+
+   private:
+    const AppCategory category_;
+    const std::string_view name_;
+};
+
+AppInfo folder(AppCategory category, const char* name, const char* hint, const Bitmap& icon) {
+    return {nullptr, name, HOME, Color::cyan(), &icon, new CategoryFactory(category, name), hint};
+}
+}  // namespace
+
 // TODO(u-foka): Check consistency of command names (where we add rx/tx postfix)
 const NavigationView::AppList NavigationView::appList = {
     /* HOME ******************************************************************/
-    {nullptr, "Receive", HOME, Color::cyan(), &bitmap_icon_receivers, new ViewFactory<ReceiversMenuView>()},
-    {nullptr, "Transmit", HOME, Color::cyan(), &bitmap_icon_transmit, new ViewFactory<TransmittersMenuView>()},
-    {nullptr, "Transceiver", HOME, Color::cyan(), &bitmap_icon_transceivers, new ViewFactory<TransceiversMenuView>()},
+    folder(AppCategory::Aviation, "Aviation", "ADS-B / ACARS", bitmap_icon_adsb),
+    folder(AppCategory::Maritime, "Maritime", "AIS / EPIRB", bitmap_icon_ais),
+    folder(AppCategory::Weather, "Space & WX", "NOAA / SONDE", bitmap_icon_sonde),
+    folder(AppCategory::Broadcast, "Broadcast", "AM / FM / TV", bitmap_icon_speaker),
+    folder(AppCategory::Amateur, "Ham Radio", "APRS / FT8", bitmap_icon_aprs),
+    folder(AppCategory::Messaging, "Messaging", "PAGER / CHAT", bitmap_icon_pocsag),
+    folder(AppCategory::Devices, "Devices", "BLE / SENSORS", bitmap_icon_btle),
+    // AppManager keys hidden items by name. Keep the Spectrum app separate.
+    folder(AppCategory::Spectrum, "RF Tools", "SCAN / RECON", bitmap_icon_scanner),
+    folder(AppCategory::Recordings, "Recordings", "IQ / REPLAY", bitmap_icon_file_iq),
+    folder(AppCategory::Utilities, "Utilities", "FILES / HACKRF", bitmap_icon_utilities),
+    folder(AppCategory::Games, "Games", "ARCADE / LOGIC", bitmap_icon_games),
+    {nullptr, "Settings", HOME, Color::cyan(), &bitmap_icon_setup, new ViewFactory<SettingsMenuView>(), "UI / SYSTEM"},
+    // Preserve the original command IDs and locations for serial and autostart.
     {"recon", "Recon", HOME, Color::green(), &bitmap_icon_scanner, new ViewFactory<ReconView>()},
     {"capture", "Capture", HOME, Color::red(), &bitmap_icon_capture, new ViewFactory<CaptureAppView>()},
-    {"replay", "Replay", HOME, Color::green(), &bitmap_icon_replay, new ViewFactory<PlaylistView>()},
+    {"replay", "Replay", HOME, Color::green(), &bitmap_play, new ViewFactory<PlaylistView>()},
     {"lookingglass", "Looking Glass", HOME, Color::green(), &bitmap_icon_looking, new ViewFactory<GlassView>()},
-    {nullptr, "Utilities", HOME, Color::cyan(), &bitmap_icon_utilities, new ViewFactory<UtilitiesMenuView>()},
-    {nullptr, "Games", HOME, Color::cyan(), &bitmap_icon_games, new ViewFactory<GamesMenuView>()},
-    {nullptr, "Settings", HOME, Color::cyan(), &bitmap_icon_setup, new ViewFactory<SettingsMenuView>()},
     /* RX ********************************************************************/
     {"audio", "Audio", RX, Color::green(), &bitmap_icon_speaker, new ViewFactory<AnalogAudioView>()},
 #if FLASH_TIER >= 1
@@ -246,10 +441,10 @@ const NavigationView::AppList NavigationView::appList = {
 };
 
 bool NavigationView::StartAppByName(const char* name) {
-    home(false);
-
+    if (!name || !*name) return false;
     for (const auto& app : appList) {
         if (app.id != nullptr && strcmp(app.id, name) == 0) {
+            home(false);
             push_view(app.viewFactory->produce(*this));
             return true;
         }
@@ -258,32 +453,6 @@ bool NavigationView::StartAppByName(const char* name) {
 }
 
 /* App search ***********************************************************/
-
-namespace {
-
-// ASCII, allocation-free, case-insensitive lowering. Kept local so this TU
-// doesn't need to include <cctype> just for one small comparison.
-char ascii_lower(char c) {
-    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-}
-
-// True when 'needle' occurs anywhere in 'haystack', case-insensitive.
-bool name_contains(const char* haystack, const std::string& needle) {
-    const size_t n = needle.size();
-    if (n == 0)
-        return false;
-    for (size_t i = 0; haystack[i] != '\0'; ++i) {
-        size_t j = 0;
-        while (j < n && haystack[i + j] != '\0' &&
-               ascii_lower(haystack[i + j]) == ascii_lower(needle[j]))
-            ++j;
-        if (j == n)
-            return true;
-    }
-    return false;
-}
-
-}  // namespace
 
 void NavigationView::start_app_search() {
     app_search_query_.clear();
@@ -309,11 +478,15 @@ void NavigationView::open_app_search_results() {
 
     std::vector<AppSearchEntry> matches;
 
-    // Internal apps: match on the name shown in the menus.
+    auto& query = app_search_query_;
+    app_menu::normalize(query);
+    if (query.empty()) return;
+
+    // Internal apps: match the label and the stable command ID.
     for (const auto& app : appList) {
         if (app.displayName != nullptr && app.viewFactory != nullptr &&
-            name_contains(app.displayName, app_search_query_))
-            matches.push_back({app.displayName, app.viewFactory, {}});
+            (app_menu::name_contains(app.displayName, query) || app_menu::name_contains(app.id, query)))
+            matches.push_back({app.displayName, app.viewFactory, {}, app_mode(app.menuLocation, app.displayName)});
     }
 
     // External (.ppma) and standalone (.ppmp) apps on the SD card. The
@@ -322,10 +495,10 @@ void NavigationView::open_app_search_results() {
     // file (call) name. module_included=false: PPmod apps can't be launched by
     // path, so they're intentionally excluded.
     ExternalItemsMenuLoader::load_all_external_items_callback(
-        [this, &matches](AppInfoConsole& info) {
-            if (name_contains(info.appFriendlyName, app_search_query_) ||
-                name_contains(info.appCallName, app_search_query_))
-                matches.push_back({info.appFriendlyName, nullptr, info.appCallName});
+        [&query, &matches](AppInfoConsole& info) {
+            if (app_menu::name_contains(info.appFriendlyName, query) ||
+                app_menu::name_contains(info.appCallName, query))
+                matches.push_back({info.appFriendlyName, nullptr, info.appCallName, app_mode(info.appLocation, info.appFriendlyName), info.standalone});
         },
         false);
 
@@ -337,7 +510,7 @@ void NavigationView::open_app_search_results() {
     push<AppSearchResultsView>(std::move(matches));
 }
 
-void NavigationView::launch_search_entry(ViewFactoryBase* factory, std::string call_name) {
+void NavigationView::launch_search_entry(ViewFactoryBase* factory, std::string call_name, bool standalone) {
     // Same close-then-open contract as StartAppByName: drop the search UI
     // (freeing the results view and the very button that called us) before
     // starting the target, so only one app is ever resident. Everything used
@@ -349,16 +522,13 @@ void NavigationView::launch_search_entry(ViewFactoryBase* factory, std::string c
         return;
     }
 
-    // External/standalone: AppInfoConsole doesn't record which kind it is, so
-    // try both extensions the way handle_autostart() does.
-    if (ExternalItemsMenuLoader::run_external_app(*this, call_name))
+    // Never fall through to a different app with the same filename stem.
+    if (standalone) {
+        if (ExternalItemsMenuLoader::run_standalone_app(*this, apps_dir / std::filesystem::path{call_name + ".ppmp"}))
+            return;
+    } else if (ExternalItemsMenuLoader::run_external_app(*this, call_name)) {
         return;
-
-    std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t> conv;
-    std::string appwithpath = "/" + apps_dir.string() + "/" + call_name + ".ppmp";
-    std::filesystem::path pth = conv.from_bytes(appwithpath.c_str());
-    if (ExternalItemsMenuLoader::run_standalone_app(*this, pth))
-        return;
+    }
 
     display_modal("Search", "Failed to start:\n" + call_name);
 }
@@ -370,43 +540,7 @@ namespace {
 // TX state currently shown by the title bar. SystemView::paint_overlay()
 // compares it with TransmitterModel every frame and dirties the bar on change.
 bool tx_shown{false};
-
-// Icons whose bitmaps draw on their bar's rule row, ordered left to right.
-// In the title bar only the converter, mute and speaker bitmaps use row 15
-// (all other title bar bitmaps and the 5x8 battery text leave it blank); in
-// the info bar the search icon uses row 0.
-Image* title_rule_icons[3]{};
-Image* info_rule_icons[1]{};
-
-// Draws the 1px rule r in colour c, skipping the pixels that the given
-// attached icons draw on the same row.
-void draw_rule(Painter& painter, const Rect r, const Color c, Image* const* icons, const size_t count) {
-    const int y = r.top();
-    const int x_end = r.right();
-    int x = r.left();
-    for (size_t n = 0; n < count; ++n) {
-        Image* const icon = icons[n];
-        if (icon == nullptr || icon->parent() == nullptr || icon->hidden())
-            continue;
-        const Point pos = icon->screen_pos();
-        const Bitmap& bmp = icon->bitmap();
-        const int width = bmp.size.width();
-        const int row = y - pos.y();
-        if (row < 0 || row >= bmp.size.height())
-            continue;
-        for (int col = 0; col < width; ++col) {
-            const int px = pos.x() + col;
-            const int bit = row * width + col;
-            if (px < x || px >= x_end || !(bmp.data[bit >> 3] & (1U << (bit & 7))))
-                continue;
-            if (px > x)
-                painter.fill_rectangle({x, y, px - x, 1}, c);
-            x = px + 1;
-        }
-    }
-    if (x_end > x)
-        painter.fill_rectangle({x, y, x_end - x, 1}, c);
-}
+bool rx_shown{false};
 
 // The rules are the last child of their bar, so they are painted over the
 // opaque icon and text cells. SystemView::paint_overlay() dirties them when
@@ -415,16 +549,17 @@ class TitleBarRule : public Widget {
    public:
     void paint(Painter& painter) override {
         const auto& chrome = Theme::chrome();
-        draw_rule(painter, screen_rect(), tx_shown ? chrome.alert : chrome.border,
-                  title_rule_icons, std::size(title_rule_icons));
+        const Rect r = screen_rect();
+        painter.fill_rectangle(r, tx_shown ? chrome.alert : chrome.border);
+        if (!tx_shown)
+            painter.draw_hline(r.location(), UI_POS_WIDTH(2), rx_shown ? chrome.ok : chrome.accent);
     }
 };
 
 class InfoBarRule : public Widget {
    public:
     void paint(Painter& painter) override {
-        draw_rule(painter, screen_rect(), Theme::chrome().border,
-                  info_rule_icons, std::size(info_rule_icons));
+        painter.fill_rectangle(screen_rect(), Theme::chrome().border);
     }
 };
 
@@ -454,8 +589,8 @@ void set_colors(Image& image, const Color foreground, const Color background) {
     image.set_background(background);
 }
 
-// Version text tone, chosen once by the InformationView constructor.
-SurfaceText version_tone = SurfaceText::Dim;
+// Search label tone, chosen once by the InformationView constructor.
+SurfaceText search_tone = SurfaceText::AccentBright;
 
 // appList is built during static initialisation, before any theme is set, so
 // its plain white/grey (chrome, not app identity) colours are mapped here.
@@ -467,27 +602,19 @@ Color app_icon_color(const Color c) {
     return c;
 }
 
-char ascii_upper(char c) {
-    return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
-}
-
 // True when lower_word (lower case) occurs in text, case-insensitive.
 bool contains_nocase(std::string_view text, std::string_view lower_word) {
     if (lower_word.empty() || lower_word.size() > text.size())
         return false;
     for (size_t i = 0; i + lower_word.size() <= text.size(); ++i) {
         size_t j = 0;
-        while (j < lower_word.size() && ascii_lower(text[i + j]) == lower_word[j])
+        while (j < lower_word.size() && app_menu::ascii_lower(text[i + j]) == lower_word[j])
             ++j;
         if (j == lower_word.size())
             return true;
     }
     return false;
 }
-
-// ModalMessageView currently shown by NavigationView: set by its focus(), which
-// update_view() calls, and cleared by free_view() before it can be destroyed.
-const Widget* shown_modal{nullptr};
 
 // Marks w and all of its descendants as painted.
 void clean_tree(Widget& w) {
@@ -514,6 +641,8 @@ bool covered_by(const Widget& layer, const Rect r) {
     }
     return false;
 }
+
+}  // namespace
 
 // Fills area with c except the holes (cells drawn by the caller or by child
 // widgets). Holes may overlap or reach outside area; every other pixel of
@@ -551,26 +680,16 @@ void fill_except(Painter& painter, const Rect area, const Rect* holes, const siz
     }
 }
 
-}  // namespace
-
-// Nextorix double-line panel on r, shared with NotificationEntryView (declared
-// in ui_notifications.cpp): outer frame in `frame` with cut corners, 1px surface
-// gap, inner border frame, then a surface fill of the rest except the holes.
-// Every pixel of r outside the holes is written exactly once.
 void paint_nx_panel(Painter& painter, const Rect r, const Color frame, const Rect* holes, const size_t n) {
     const auto& chrome = Theme::chrome();
-    const Color surface = chrome.surface;
-    const int x = r.left();
-    const int y = r.top();
-    const int w = r.width();
-    const int h = r.height();
-
-    painter.draw_frame(r, frame, true);
-    for (int i = 0; i < 4; ++i)
-        painter.fill_rectangle({(i & 1) ? x + w - 1 : x, (i & 2) ? y + h - 1 : y, 1, 1}, surface);
-    painter.draw_frame({x + 1, y + 1, w - 2, h - 2}, surface);
-    painter.draw_frame({x + 2, y + 2, w - 4, h - 4}, chrome.border);
-    fill_except(painter, {x + 3, y + 3, w - 6, h - 6}, holes, n, surface);
+    // Fresh corners are needed when a notification covers part of an app.
+    for (int i = 0; i < 4; ++i) {
+        const int x = (i & 1) ? r.right() - 3 : r.left();
+        const int y = (i & 2) ? r.bottom() - 3 : r.top();
+        painter.fill_rectangle({x, y, 3, 3}, chrome.canvas);
+    }
+    fill_except(painter, {r.left() + 1, r.top() + 1, r.width() - 2, r.height() - 2}, holes, n, chrome.surface);
+    draw_rounded_frame(painter, r, frame);
 }
 
 /* StatusTray ************************************************************/
@@ -582,36 +701,63 @@ StatusTray::StatusTray(Point pos)
 }
 
 void StatusTray::add(Widget* child) {
-    width_ += child->parent_rect().width();
     add_child(child);
 }
 
-void StatusTray::update_layout() {
-    // Widen the tray's parent rect.
-    auto rect = parent_rect();
-    set_parent_rect({{rect.left() - width_, rect.top()}, {rect.right() + width_, height}});
+void StatusTray::next_group() {
+    // Empty groups share a boundary. The tray contains at most 11 controls.
+    if (!children().empty()) group_starts_ |= 1U << children().size();
+}
 
-    // Update the children.
-    auto x = 0;
-    for (auto child : children()) {
-        auto size = child->parent_rect().size();
+void StatusTray::update_layout() {
+    int width = 0;
+    int separators = 0;
+    const int count = children().size();
+    for (int i = 0; i < count; ++i) {
+        width += children()[i]->parent_rect().width();
+        if (group_starts_ & (1U << i)) ++separators;
+    }
+    // Reserve space for the title, then space the groups before the icons.
+    const int spare = std::max(0, pos_.x() - width - 2 - 78);
+    const int separator_gap = separators ? std::min(7, spare / separators) : 0;
+    const int gaps = count - 1 - separators;
+    const int gap = gaps > 0 ? std::min(4, (spare - separators * separator_gap) / gaps) : 0;
+    int x = 0;
+    for (int i = 0; i < count; ++i) {
+        auto* child = children()[i];
+        const auto size = child->parent_rect().size();
+        if (i) x += (group_starts_ & (1U << i)) ? separator_gap : gap;
         child->set_parent_rect({{x, 0}, size});
         x += size.width();
     }
-    set_dirty();
+    set_parent_rect({pos_.x() - x, pos_.y(), x, height});
 }
 
 void StatusTray::clear() {
+    group_starts_ = 0;
     // More efficient than 'remove_children'.
     for (auto child : children())
         child->set_parent(nullptr);
     children_.clear();
-    width_ = 0;
-    set_parent_rect({pos_, {width_, height}});
+    set_parent_rect({pos_, {0, height}});
     set_dirty();
 }
 
-void StatusTray::paint(Painter&) {
+void StatusTray::paint(Painter& painter) {
+    // Opaque controls cover their cells. Only the gaps need a background.
+    const auto& c = Theme::chrome();
+    const auto pos = screen_pos();
+    int x = 0;
+    for (size_t i = 0; i < children().size(); ++i) {
+        const auto cell = children()[i]->parent_rect();
+        const int gap = cell.left() - x;
+        if (gap > 0) {
+            painter.fill_rectangle({pos.x() + x, pos.y(), gap, height - 1}, c.surface);
+            if (gap >= 5 && (group_starts_ & (1U << i)))
+                painter.draw_vline({pos.x() + x + gap / 2, pos.y() + 4}, 8, c.border);
+        }
+        x = cell.right();
+    }
 }
 
 /* SystemStatusView ******************************************************/
@@ -619,8 +765,7 @@ void StatusTray::paint(Painter&) {
 SystemStatusView::SystemStatusView(
     NavigationView& nav)
     : nav_(nav) {
-    // paint() fills the bar itself, so backdrop is not added. title_rule must
-    // stay the last child (see keep_rule_last()).
+    // Keep the rule above opaque controls, including on partial repaints.
     add_children({
         &button_back,
         &title,
@@ -629,13 +774,8 @@ SystemStatusView::SystemStatusView(
         &title_rule,
     });
     title_rule.set_parent_rect({0, UI_POS_HEIGHT(1) - 1, screen_width, 1});
-    title_rule_icons[0] = &button_converter;
-    title_rule_icons[1] = &toggle_mute;
-    title_rule_icons[2] = &toggle_speaker;
 
     rtc_battery_workaround();
-
-    ui::load_blacklist();
 
     // The display starts before the SD card, so panel type and tuning are applied again here.
     const bool lcd_ips_before = pmem::config_lcd_ips();
@@ -792,14 +932,17 @@ void SystemStatusView::refresh() {
     if (!pmem::ui_hide_camera()) status_icons.add(&button_camera);
     if (!pmem::ui_hide_sleep()) status_icons.add(&button_sleep);
     if (!pmem::ui_hide_stealth()) status_icons.add(&toggle_stealth);
+    status_icons.next_group();
     if (!pmem::ui_hide_converter()) status_icons.add(&button_converter);
     if (!pmem::ui_hide_bias_tee()) status_icons.add(&button_bias_tee);
     if (!pmem::ui_hide_clock()) status_icons.add(&button_clock_status);
+    status_icons.next_group();
     if (!pmem::ui_hide_mute()) status_icons.add(&toggle_mute);
 
     // Display "Disable speaker" icon only if AK4951 Codec which has separate speaker/headphone control
     if (audio::speaker_disable_supported() && !pmem::ui_hide_speaker()) status_icons.add(&toggle_speaker);
 
+    status_icons.next_group();
     if (battery::BatteryManagement::isDetected()) {
         batt_was_inited = true;
         if (!pmem::ui_hide_battery_icon()) {
@@ -863,46 +1006,67 @@ void SystemStatusView::set_title_image_enabled(bool new_value) {
 }
 
 void SystemStatusView::set_title(const std::string new_value) {
-    // Retain up to one full title. The tray or TX badge can change width
-    // without a navigation event, so choose the visible cells at paint time.
-    title.set(std::string_view{new_value}.substr(0, 14));
+    title.set(button_title.parent() ? std::string_view{"MAYHEM"} : std::string_view{new_value}.substr(0, 32));
+}
+
+void SystemStatusView::StatusTitle::paint(Painter& painter) {
+    const auto r = screen_rect();
+    const Style& s = style();
+    std::string_view label{text};
+    const bool small = label.size() * 8 > static_cast<size_t>(r.width());
+    const auto& face = small ? font::fixed_5x8 : font::fixed_8x16;
+    const size_t cells = r.width() / face.char_width();
+    const Point pos{r.left(), r.top() + (small ? 4 : 0)};
+    if (cells < label.size() && cells >= 3) {
+        painter.draw_string(pos, face, s.foreground, s.background, label.substr(0, cells - 2));
+        painter.draw_string({r.left() + static_cast<int>(cells - 2) * 5, pos.y()}, face, s.foreground, s.background, "..");
+    } else {
+        painter.draw_string(pos, face, s.foreground, s.background, label.substr(0, cells));
+    }
 }
 
 void SystemStatusView::paint(Painter& painter) {
     const auto& chrome = Theme::chrome();
     const Color surface = chrome.surface;
-    const Color nav_color = tx_shown ? chrome.alert : chrome.text;
+    const Color dim = chrome.text_dim;
 
-    // All children are repainted right after this, so their colours are taken
-    // from the current state and theme here.
     title.set_style(tx_shown ? Theme::surface_style(SurfaceText::Alert) : Theme::title_style());
-    set_colors(button_back, nav_color, surface);
-    set_colors(button_title, nav_color, surface);
-    set_colors(toggle_speaker, toggle_speaker.value() ? chrome.text : chrome.ok, surface);
-    set_colors(toggle_mute, toggle_mute.value() ? chrome.text : chrome.ok, surface);
-    set_colors(toggle_stealth, toggle_stealth.value() ? chrome.ok : chrome.text, surface);
-    set_colors(button_converter, pmem::config_converter() ? chrome.alert : chrome.text, surface);
-    set_colors(button_bias_tee, portapack::get_antenna_bias() ? chrome.alert : chrome.text, surface);
-    set_colors(button_clock_status, pmem::clkout_enabled() ? chrome.ok : chrome.text, surface);
-    set_colors(button_camera, chrome.text, surface);
-    set_colors(button_sleep, chrome.text, surface);
+    set_colors(button_back, tx_shown ? chrome.alert : chrome.accent_bright, surface);
+    set_colors(button_title, tx_shown ? chrome.alert : chrome.accent, surface);
+    set_colors(toggle_speaker, toggle_speaker.value() ? dim : chrome.ok, surface);
+    set_colors(toggle_mute, toggle_mute.value() ? dim : chrome.ok, surface);
+    set_colors(toggle_stealth, toggle_stealth.value() ? chrome.ok : dim, surface);
+    set_colors(button_converter, pmem::config_converter() ? chrome.alert : dim, surface);
+    set_colors(button_bias_tee, portapack::get_antenna_bias() ? chrome.alert : dim, surface);
+    set_colors(button_clock_status, pmem::clkout_enabled() ? chrome.ok : dim, surface);
+    set_colors(button_camera, dim, surface);
+    set_colors(button_sleep, dim, surface);
 
     const Rect r = screen_rect();
     if (title_rule.parent_rect().width() != r.width())
         title_rule.set_parent_rect({0, r.height() - 1, r.width(), 1});
-
-    // The bottom row belongs to title_rule.
-    painter.fill_rectangle({r.left(), r.top(), r.width(), r.height() - 1}, surface);
-
-    // Reinforce the colour warning with a readable badge. Keep icon hit
-    // targets unchanged and clip the title to a whole number of glyphs.
-    int left = 20;
     const int end = status_icons.parent_rect().left();
-    if (tx_shown && button_title.parent() == nullptr && end >= left + 24) {
-        painter.draw_string({r.left() + left, r.top()}, style().font, Color::black(), chrome.alert, "TX");
-        left += 24;
+    painter.fill_rectangle({r.left(), r.top(), end, r.height() - 1}, surface);
+    if (end < r.width())
+        painter.draw_vline({r.left() + end - 4, r.top() + 3}, 10, chrome.border);
+
+    // The title is also a touch target. Never let a late-added Back button
+    // intercept a tap on the first tray icon when the battery appears.
+    const int hit_width = end;
+    if (button_back.parent_rect().width() != hit_width)
+        button_back.set_parent_rect({0, 0, hit_width, 16});
+    if (button_title.parent_rect().width() != hit_width - 2)
+        button_title.set_parent_rect({2, 0, hit_width - 2, 16});
+
+    int left = 20;
+    if (tx_shown || rx_shown) {
+        // TX takes priority if the two models overlap during a transition.
+        const auto ink = tx_shown ? chrome.alert : chrome.ok;
+        painter.fill_rectangle({r.left() + left, r.top() + 2, 16, 11}, ink);
+        painter.draw_string({r.left() + left + 3, r.top() + 4}, font::fixed_5x8, Color::black(), ink, tx_shown ? "TX" : "RX");
+        left += 20;
     }
-    const int width = std::clamp(end - left, 0, 14 * 8) & ~7;
+    const int width = std::max(0, end - left - 6);
     if (title.parent_rect().left() != left || title.parent_rect().width() != width)
         title.set_parent_rect({left, 0, width, 16});
 }
@@ -1040,28 +1204,30 @@ void SystemStatusView::rtc_battery_workaround() {
 InformationView::InformationView(
     NavigationView& nav)
     : nav_(nav) {
-    // paint() fills the bar itself, so backdrop is not added. info_rule is the
-    // last child so it is painted over the cells below it.
     add_children({&search_icon,
-                  &version,
+                  &search_label,
                   &ltime,
                   &info_rule});
     info_rule.set_parent_rect({0, 0, screen_width, 1});
-    info_rule_icons[0] = &search_icon;
 
     // InformationView exists once (SystemView member), so the file-scope
-    // version tone belongs to it.
+    // search label tone belongs to it.
 #if GCC_VERSION_MISMATCH
-    version_tone = SurfaceText::AccentBright;
+    search_label.set("GCC WARN");
+    search_tone = SurfaceText::Alert;
 #endif
 
     if (firmware_checksum_error()) {
-        version.set("FLASH ERR");
-        version_tone = SurfaceText::Alert;
+        search_label.set("FLASH ERR");
+        search_tone = SurfaceText::Alert;
     }
 
+    if (search_tone == SurfaceText::Alert) {
+        search_icon.hidden(true);
+        search_label.set_parent_rect({4, 0, 9 * 8, 16});
+    }
     // paint() re-applies these so they follow theme changes.
-    version.set_style(Theme::surface_style(version_tone));
+    search_label.set_style(Theme::surface_style(search_tone));
     ltime.set_style(Theme::surface_style(SurfaceText::Text));
     refresh();
     set_dirty();
@@ -1072,8 +1238,8 @@ void InformationView::paint(Painter& painter) {
 
     // All children are repainted right after this, so their colours are taken
     // from the current theme here.
-    set_colors(search_icon, chrome.text, chrome.surface);
-    version.set_style(Theme::surface_style(version_tone));
+    set_colors(search_icon, chrome.accent, chrome.surface);
+    search_label.set_style(Theme::surface_style(search_tone));
     ltime.set_style(Theme::surface_style(SurfaceText::Text));
 
     const Rect r = screen_rect();
@@ -1082,6 +1248,8 @@ void InformationView::paint(Painter& painter) {
 
     // The top row belongs to info_rule.
     painter.fill_rectangle({r.left(), r.top() + 1, r.width(), r.height() - 1}, chrome.surface);
+    if (!pmem::hide_clock())
+        painter.draw_vline({r.left() + 78, r.top() + 4}, 9, chrome.border);
 }
 
 void InformationView::refresh() {
@@ -1096,6 +1264,7 @@ bool InformationView::firmware_checksum_error() {
 
     // only checking firmware checksum once per boot
     if (!fw_checksum_checked) {
+        fw_checksum_checked = true;
 #ifdef PRALINE
         fw_checksum_error = (simple_checksum(FLASH_STARTING_ADDRESS, 4 * 1024 * 1024) != FLASH_EXPECTED_CHECKSUM);
         // TODO: This is a minimal workaround to fix the FLASH ERR checksum, bc GSG's cmake doesn't define the PortaRF board,
@@ -1188,8 +1357,6 @@ void NavigationView::free_view() {
     // when a view is popped). Calling blur() here resets the focus_manager's
     // focus_widget pointer so focus can be called safely.
     this->blur();
-    if (view() == shown_modal)
-        shown_modal = nullptr;
     remove_child(view());
 }
 
@@ -1203,11 +1370,7 @@ void NavigationView::update_view() {
     focus();
     // focus() may have opened a modal or popped the view.
     if (view() != top_view) return;
-    // A modal is never the top view, so it covers this whole view, and it
-    // paints every pixel of its rect itself: filling the background first
-    // would write the whole area twice.
-    if (top_view != shown_modal)
-        set_dirty();
+    set_dirty();
 
     if (on_view_changed)
         on_view_changed(*top_view);
@@ -1215,6 +1378,17 @@ void NavigationView::update_view() {
 
 Widget* NavigationView::view() const {
     return children_.empty() ? nullptr : children_[0];
+}
+
+void NavigationView::paint(Painter& painter) {
+    // Children paint immediately after this call. A menu or dialog covers
+    // its entire rect, even when the parent was invalidated by an overlay.
+    auto* child = view();
+    if (child && child->opaque() && !child->hidden()) {
+        painter.fill_rectangle_except(screen_rect(), child->screen_rect(), style().background);
+    } else {
+        View::paint(painter);
+    }
 }
 
 void NavigationView::focus() {
@@ -1276,162 +1450,50 @@ void NavigationView::handle_autostart() {
 
 /* Helpers  **************************************************************/
 
-void add_apps(NavigationView& nav, BtnGridView& grid, app_location_t loc) {
-    for (auto& app : NavigationView::appList) {
-        if (app.menuLocation == loc) {
-            grid.add_item({app.displayName, app_icon_color(app.iconColor), app.icon,
-                           [&nav, &app]() {
-                            i2cdev::I2CDevManager::set_autoscan_interval(0); //if i navigate away from any menu, turn off autoscan
-                            m4_set_bundled_reloader(nullptr);
-                            nav.push_view(app.viewFactory->produce(nav)); }},
-                          true);
-        }
-    };
+static void add_app(NavigationView& nav, BtnGridView& grid, const AppInfo& app) {
+    grid.add_item({app.displayName, app_icon_color(app.iconColor), app.icon,
+                   [&nav, &app]() {
+                       i2cdev::I2CDevManager::set_autoscan_interval(0);
+                       m4_set_bundled_reloader(nullptr);
+                       nav.push_view(app.viewFactory->produce(nav));
+                   },
+                   app.hint ? app.hint : app_mode(app.menuLocation, app.displayName)});
 }
 
-// clang-format off
-void add_external_items(NavigationView& nav, app_location_t location, BtnGridView& grid, uint8_t error_tile_pos, bool show_error_tile ) {
-    auto externalItems = ExternalItemsMenuLoader::load_external_items(location, nav);
-    if (externalItems.empty() && show_error_tile) {
-        grid.insert_item({"SD Apps",
-                          Theme::chrome().alert,
-                          &bitmap_sd_card_error,
-                          [&nav]() {
-                              nav.display_modal(
-                                  "SD Apps",
-                                  sd_card::status() == sd_card::Status::Mounted
-                                      ? "No apps in this menu.\nCopy the matching APPS\nfolder to the SD root."
-                                      : "SD card not mounted.\nInsert the card and\nreopen this menu.");
-                          }},
-                         error_tile_pos, true);
-    } else {
-        std::sort(externalItems.begin(), externalItems.end(), [](const auto &a, const auto &b)
-        {
+void add_external_items(NavigationView& nav, AppCategory category, BtnGridView& grid, size_t first_app) {
+    auto external = ExternalItemsMenuLoader::load_external_items(category, nav);
+    const bool legacy_order = category == AppCategory::Settings || category == AppCategory::Games || category == AppCategory::Utilities;
+    if (legacy_order) {
+        std::sort(external.begin(), external.end(), [](const auto& a, const auto& b) {
             return a.desired_position < b.desired_position;
         });
-
-        for (auto const& gridItem : externalItems) {
-            if (gridItem.desired_position < 0) {
-                grid.add_item(std::move(gridItem), true);
-            } else {
-                grid.insert_item(std::move(gridItem), gridItem.desired_position, true);
-            }
-
-        }
     }
-}
-// clang-format on
-
-/* ReceiversMenuView *****************************************************/
-
-ReceiversMenuView::ReceiversMenuView(NavigationView& nav)
-    : nav_(nav) {}
-
-void ReceiversMenuView::on_populate() {
-    bool return_icon = pmem::show_gui_return_icon();
-    if (return_icon) {
-        add_item({"..", Theme::getInstance()->fg_light->foreground, &bitmap_icon_previous, [this]() { nav_.pop(); }},
-                 true);
+    for (auto& item : external) {
+        // A position in a former RX/TX menu has no meaning in a mixed list.
+        if (legacy_order && item.desired_position >= 0)
+            grid.insert_item(std::move(item), std::max<size_t>(first_app, item.desired_position));
+        else
+            grid.add_item(std::move(item));
     }
-    add_apps(nav_, *this, RX);
-    add_external_items(nav_, app_location_t::RX, *this, return_icon ? 1 : 0);
-}
 
-/* TransmittersMenuView **************************************************/
-
-TransmittersMenuView::TransmittersMenuView(NavigationView& nav)
-    : nav_(nav) {}
-
-void TransmittersMenuView::on_populate() {
-    bool return_icon = pmem::show_gui_return_icon();
-    if (return_icon) {
-        add_items({{"..", Theme::getInstance()->fg_light->foreground, &bitmap_icon_previous, [this]() { nav_.pop(); }}});
-    }
-    add_apps(nav_, *this, TX);
-    add_external_items(nav_, app_location_t::TX, *this, return_icon ? 1 : 0);
-}
-
-/* TransceiversMenuView **************************************************/
-
-TransceiversMenuView::TransceiversMenuView(NavigationView& nav)
-    : nav_(nav) {}
-
-void TransceiversMenuView::on_populate() {
-    bool return_icon = pmem::show_gui_return_icon();
-    if (return_icon) {
-        add_items({{"..", Theme::getInstance()->fg_light->foreground, &bitmap_icon_previous, [this]() { nav_.pop(); }}});
-    }
-    add_apps(nav_, *this, TRX);
-    add_external_items(nav_, app_location_t::TRX, *this, return_icon ? 1 : 0, false);  // this folder doesn't have external apps, so don't show error for it.
-    // NB: when has external app someday, uncomment this.
-}
-
-/* UtilitiesMenuView *****************************************************/
-
-UtilitiesMenuView::UtilitiesMenuView(NavigationView& nav)
-    : nav_(nav) {
-    set_max_rows(2);  // allow wider buttons
-}
-
-void UtilitiesMenuView::on_populate() {
-    bool return_icon = pmem::show_gui_return_icon();
-    if (return_icon) {
-        add_items({{"..", Theme::getInstance()->fg_light->foreground, &bitmap_icon_previous, [this]() { nav_.pop(); }}});
-    }
-    add_apps(nav_, *this, UTILITIES);
-    add_external_items(nav_, app_location_t::UTILITIES, *this, return_icon ? 1 : 0);
-}
-
-/* GamesMenuView ********************************************************/
-
-GamesMenuView::GamesMenuView(NavigationView& nav)
-    : nav_(nav) {
-    set_max_rows(2);
-}
-
-void GamesMenuView::on_populate() {
-    bool return_icon = pmem::show_gui_return_icon();
-    if (return_icon) {
-        add_item({"..", Theme::getInstance()->fg_light->foreground, &bitmap_icon_previous, [this]() { nav_.pop(); }});
-    }
-    add_apps(nav_, *this, GAMES);
-    add_external_items(nav_, app_location_t::GAMES, *this, return_icon ? 1 : 0);
-}
-
-/* AppSearchResultsView *************************************************/
-
-AppSearchResultsView::AppSearchResultsView(NavigationView& nav, std::vector<AppSearchEntry>&& entries)
-    : nav_(nav), entries_(std::move(entries)) {
-    set_max_rows(2);  // wider buttons: app names need the room
-}
-
-void AppSearchResultsView::on_populate() {
-    for (size_t i = 0; i < entries_.size(); ++i) {
-        const auto& entry = entries_[i];
-        // Internal apps are green, external/standalone orange, matching the
-        // "yellow-ish external" convention used elsewhere. No icon: the cheap
-        // enumerator doesn't decode external bitmaps.
-        add_item({entry.display,
-                  entry.factory ? Color::green() : Color::orange(),
-                  nullptr,
-                  [this, i]() {
-                      // Read the target off entries_ and pass it by value: the
-                      // call below frees this view via home(), so nothing after
-                      // it may touch 'this' or its members.
-                      nav_.launch_search_entry(entries_[i].factory, entries_[i].call_name);
-                  }},
-                 true);
+    if (grid.item_count() == first_app) {
+        grid.add_item({sd_card::status() == sd_card::Status::Mounted ? "No apps found" : "Insert SD card", Theme::chrome().alert, &bitmap_sd_card_error,
+                       [&nav]() {
+                           nav.display_modal("SD Apps", sd_card::status() == sd_card::Status::Mounted
+                                                            ? "No visible apps here.\nCheck AppManager or copy\nthe matching APPS folder."
+                                                            : "SD card not mounted.\nInsert the card to load\napps for this category.");
+                       }});
+    } else if (!legacy_order) {
+        grid.sort_apps(first_app);
     }
 }
 
-/* SystemMenuView ********************************************************/
-
-void SystemMenuView::hackrf_mode(NavigationView& nav) {
+static void hackrf_mode(NavigationView& nav) {
     nav.push<ModalMessageView>(
         "HackRF mode",
         " This mode enables HackRF\n functionality. To return,\n  press the reset button.\n\n  Switch to HackRF mode?",
         YESNO,
-        [this](bool choice) {
+        [](bool choice) {
             if (choice) {
                 i2cdev::I2cDev_MAX17055* dev = (i2cdev::I2cDev_MAX17055*)i2cdev::I2CDevManager::get_dev_by_model(I2C_DEVMDL::I2CDEVMDL_MAX17055);
                 if (dev) {
@@ -1442,17 +1504,56 @@ void SystemMenuView::hackrf_mode(NavigationView& nav) {
         });
 }
 
-SystemMenuView::SystemMenuView(NavigationView& nav)
-    : nav_(nav) {
-    set_btn_height_fixed((screen_height - 16 - 16) / 6);  // this is for main menu height, to fill the screen
-    set_max_rows(2);                                      // allow wider buttons
-    show_arrows_enabled(false);
+void CategoryMenuView::on_populate() {
+    if (pmem::show_gui_return_icon())
+        add_item({"..", Theme::chrome().text, &bitmap_icon_previous, [this]() { nav_.pop(); }});
+    const auto first_app = item_count();
+    for (const auto& app : NavigationView::appList) {
+        if (!app.is_folder() && app_category(app.menuLocation, app.displayName) == category_)
+            add_app(nav_, *this, app);
+    }
+    if (category_ == AppCategory::Utilities) {
+        add_item({"HackRF", Theme::chrome().accent, &bitmap_icon_hackrf, [this]() { hackrf_mode(nav_); }});
+    }
+    add_external_items(nav_, category_, *this, first_app);
 }
 
+/* AppSearchResultsView *************************************************/
+
+AppSearchResultsView::AppSearchResultsView(NavigationView& nav, std::vector<AppSearchEntry>&& entries)
+    : BtnGridView{nav}, entries_(std::move(entries)) {}
+
+void AppSearchResultsView::on_populate() {
+    for (size_t i = 0; i < entries_.size(); ++i) {
+        const auto& entry = entries_[i];
+        // The lightweight search enumerator doesn't decode external bitmaps.
+        add_item({entry.display,
+                  entry.factory ? Color::green() : Color::orange(),
+                  nullptr,
+                  [this, i]() {
+                      // Read the target off entries_ and pass it by value: the
+                      // call below frees this view via home(), so nothing after
+                      // it may touch 'this' or its members.
+                      nav_.launch_search_entry(entries_[i].factory, entries_[i].call_name, entries_[i].standalone);
+                  },
+                  entry.mode});
+    }
+}
+
+/* SystemMenuView ********************************************************/
+
+SystemMenuView::SystemMenuView(NavigationView& nav)
+    : BtnGridView{nav, Layout::Home} {}
+
 void SystemMenuView::on_populate() {
-    add_apps(nav_, *this, HOME);
-    add_external_items(nav_, app_location_t::HOME, *this, 0);
-    add_item({"HackRF", Theme::getInstance()->fg_cyan->foreground, &bitmap_icon_hackrf, [this]() { hackrf_mode(nav_); }});
+    for (const auto& app : NavigationView::appList)
+        if (app.is_folder()) add_app(nav_, *this, app);
+}
+
+bool SystemMenuView::on_keyboard(KeyboardEvent event) {
+    if (event != '/') return BtnGridView::on_keyboard(event);
+    nav_.start_app_search();
+    return true;
 }
 
 /* SystemView ************************************************************/
@@ -1486,6 +1587,7 @@ SystemView::SystemView(
          {screen_width, info_view_height}});
 
     navigation_view.on_view_changed = [this](const View& new_view) {
+        app_menu::can_prefetch = this->navigation_view.is_top();
         if (!this->navigation_view.is_top()) {
             remove_child(&info_view);
         } else {
@@ -1509,6 +1611,7 @@ SystemView::SystemView(
 
     if (pmem::config_splash()) {
         navigation_view.push<SplashScreenView>();
+        app_menu::can_prefetch = true;
     }
     status_view.set_back_enabled(false);
     status_view.set_title_image_enabled(true);
@@ -1557,9 +1660,18 @@ void SystemView::toggle_overlay() {
 void SystemView::paint_overlay() {
     // Runs on every LCD frame sync, right before the widget tree is painted.
     const bool tx = transmitter_model.is_enabled();
-    if (tx != tx_shown) {
+    const bool rx = !tx && receiver_model.is_enabled();
+    if (tx != tx_shown || rx != rx_shown) {
         tx_shown = tx;
+        rx_shown = rx;
         status_view.set_dirty();
+    }
+
+    // Never write a menu highlight through a notification or a debug overlay.
+    // Dismissing either layer already repaints the entire underlying view.
+    if (!overlay_active && notification_view.children().empty()) {
+        Painter painter;
+        BtnGridView::animate_focus(painter);
     }
 
     // A bar child repaints its full cell, rule row included, so redraw the
@@ -1739,6 +1851,7 @@ ModalMessageView::ModalMessageView(
       type_{type},
       on_choice_{on_choice},
       compact{compact} {
+    set_opaque();
     if (type == INFO) {
         add_child(&button_ok);
         button_ok.on_select = [this, &nav](Button&) {
@@ -1772,78 +1885,102 @@ ModalMessageView::ModalMessageView(
     }
 }
 
-// Icon, message and buttons keep their original absolute positions; the panel
-// follows the view rect. Each pixel of the view is written once per repaint:
-// the title, icon and text cells are drawn here, the panel fill skips them and
-// the buttons, which paint their own rects right after this.
+// Consume one line, respecting explicit breaks and splitting long filenames
+// only when a word cannot fit. Both measuring and painting use the same walk.
+static std::string_view next_message_line(std::string_view& rest, size_t columns) {
+    const auto end = rest.find('\n');
+    size_t length = std::min(end, rest.size());
+    size_t skip = end != std::string_view::npos;
+    if (length > columns) {
+        const auto space = rest.rfind(' ', columns);
+        skip = space != std::string_view::npos && space != 0;
+        length = skip ? space : columns;
+    }
+    const auto line = rest.substr(0, length);
+    rest.remove_prefix(length + skip);
+    return line;
+}
+
 void ModalMessageView::paint(Painter& painter) {
-    const auto& chrome = Theme::chrome();
-    const bool is_error = (type_ == ABORT) || contains_nocase(title_, "error") || contains_nocase(title_, "fail");
-    const Color accent = is_error ? chrome.alert : chrome.accent;
-    const Color surface = chrome.surface;
+    const auto& c = Theme::chrome();
+    const bool error = type_ == ABORT || contains_nocase(title_, "error") || contains_nocase(title_, "fail");
+    const bool choice = type_ == YESNO;
+    const Color accent = error ? c.alert : c.accent;
     const Rect r = screen_rect();
+    const int margin = UI_POS_WIDTH(1);
+    const size_t columns = std::max(1, (r.width() - 2 * margin) / UI_POS_DEFAULT_WIDTH);
+    const int step = UI_POS_DEFAULT_HEIGHT;
+    const int button_h = compact ? 32 : 40;
+    const int header_h = compact ? 0 : 32;
+    const int controls_h = button_h + 16;
+    const int max_lines = (r.height() - header_h - controls_h - 8) / step;
+    std::string_view rest{message_};
+    int lines = 0;
+    while (!rest.empty() && lines < max_lines) {
+        next_message_line(rest, columns);
+        ++lines;
+    }
 
-    constexpr int line_h = 16;
-    const int text_x = UI_POS_X(1);
-    // Text stays inside the panel (3px frame) and above the buttons.
-    const int text_right = r.right() - 3;
-    const size_t max_chars = (text_right > text_x) ? std::min<size_t>(48, (text_right - text_x) / 8) : 0;
-    int text_bottom = r.bottom() - 3;
+    // Short prompts stay near their actions. Long messages grow towards the
+    // edges, reclaiming padding before they lose any text rows.
+    const int body_h = std::max(compact ? 0 : 80, lines * step + (compact ? 12 : 32));
+    const int height = std::min<int>(r.height(), header_h + body_h + controls_h);
+    const Rect panel{r.left() + 2, r.top() + (r.height() - height) / 2, r.width() - 4, height};
+    painter.fill_rectangle_except(r, panel, c.canvas);
 
-    Rect holes[20];
+    Rect holes[30];  // 480px display: at most 26 lines, plus heading and buttons.
     size_t n = 0;
-    for (const auto child : children()) {
-        if (!child->hidden() && n < 2) {
-            holes[n] = child->screen_rect();
-            text_bottom = std::min(text_bottom, holes[n].top());
-            ++n;
+    const int button_y = panel.bottom() - button_h - 8;
+    const int button_w = choice ? (r.width() - 2 * margin - 8) / 2 : UI_POS_WIDTH(12);
+    for (auto child : children()) {
+        if (child->hidden()) continue;
+        const int x = !choice ? (r.width() - button_w) / 2 : child == &button_yes ? margin
+                                                                                  : r.width() - margin - button_w;
+        child->set_parent_rect({x, button_y - r.top(), button_w, button_h});
+        holes[n++] = child->screen_rect();
+    }
+
+    const int left = r.left() + margin;
+    if (!compact) {
+        const auto& icon = error ? bitmap_icon_warning : choice ? bitmap_icon_confirm
+                                                                : bitmap_icon_notice;
+        const int y = panel.top() + 8;
+        painter.draw_bitmap({left, y}, icon, accent, c.surface);
+        holes[n++] = {left, y, 16, 16};
+        const int x = left + 22;
+        const int right = r.right() - margin;
+        const auto title = std::string_view{title_}.substr(0, (right - x) / 8);
+        const int w = painter.draw_string({x, y}, font::fixed_8x16, c.text, c.surface, title);
+        holes[n++] = {x, y, w, step};
+        const std::string_view tag = error ? "ERROR" : choice ? "CONFIRM"
+                                                              : "NOTICE";
+        const int tag_x = right - static_cast<int>(tag.size()) * 5;
+        if (x + w + 8 <= tag_x) {
+            painter.draw_string({tag_x, y + 4}, font::fixed_5x8, accent, c.surface, tag);
+            holes[n++] = {tag_x, y + 4, right - tag_x, 8};
         }
     }
 
+    rest = message_;
+    const int text_top = panel.top() + header_h + (height - controls_h - header_h - lines * step) / 2;
+    for (int i = 0; i < lines && n < std::size(holes); ++i) {
+        const auto line = next_message_line(rest, columns);
+        if (line.empty()) continue;
+        const int x = !compact && lines <= 2 ? r.center().x() - static_cast<int>(line.size()) * 4 : left;
+        const int y = text_top + i * step;
+        const int w = painter.draw_string({x, y}, font::fixed_8x16, c.text, c.surface, line);
+        holes[n++] = {x, y, w, step};
+    }
+
+    paint_nx_panel(painter, panel, error ? c.alert : c.border, holes, n);
     if (!compact) {
-        // Gate header: accent label, dim tag ("TITLE // notice").
-        static constexpr std::string_view tags[]{" // notice", " // confirm", " // abort"};
-        int tag_index = 2;
-        if (type_ == INFO)
-            tag_index = 0;
-        else if (type_ == YESNO)
-            tag_index = 1;
-        const std::string_view tag = tags[tag_index];
-        const int title_y = r.top() + 8;
-        char label[48];
-        size_t len = 0;
-        for (; len < title_.size() && len < max_chars; ++len)
-            label[len] = ascii_upper(title_[len]);
-        int w = painter.draw_string({text_x, title_y}, font::fixed_8x16, accent, surface, {label, len});
-        w += painter.draw_string({text_x + w, title_y}, font::fixed_8x16, chrome.text_dim, surface, tag.substr(0, max_chars - len));
-        holes[n++] = {text_x, title_y, w, line_h};
-
-        const Point icon_pos{UI_POS_X_CENTER(6), UI_POS_Y(4)};
-        portapack::display.draw_bitmap(icon_pos,
-                                       bitmap_icon_utilities.size,
-                                       bitmap_icon_utilities.data,
-                                       accent,
-                                       surface, 3);
-        holes[n++] = {icon_pos, {bitmap_icon_utilities.size.width() * 3, bitmap_icon_utilities.size.height() * 3}};
+        const int y = panel.top() + header_h - 1;
+        painter.draw_hline({left, y}, 16, accent);
+        painter.draw_hline({left + 16, y}, r.width() - 2 * margin - 16, c.border_muted);
     }
-
-    // One line per '\n'-separated segment, without allocating.
-    std::string_view rest{message_};
-    for (int y = compact ? 8 * 3 : 120; y + line_h <= text_bottom && n < std::size(holes); y += line_h) {
-        const size_t end = rest.find('\n');
-        const int w = painter.draw_string({text_x, y}, font::fixed_8x16, chrome.text, surface, rest.substr(0, std::min(end, max_chars)));
-        holes[n++] = {text_x, y, w, line_h};
-        if (end == std::string_view::npos)
-            break;
-        rest.remove_prefix(end + 1);
-    }
-
-    paint_nx_panel(painter, r, accent, holes, n);
 }
 
 void ModalMessageView::focus() {
-    // update_view() skips the NavigationView background fill for this view.
-    shown_modal = this;
     if ((type_ == YESNO)) {
         button_yes.focus();
     } else {

@@ -25,10 +25,7 @@
 
 #include <cstdint>
 
-#include <algorithm>
-#include <functional>
-#include <utility>
-#include <vector>
+#include <cstdlib>
 
 #define pow2(x) ((x) * (x))
 
@@ -69,24 +66,6 @@ void FocusManager::set_focus_widget(Widget* const new_focus_widget) {
     if (focus_widget()) {
         focus_widget()->on_focus();
         focus_widget()->set_dirty();
-    }
-}
-
-using test_result_t = std::pair<Widget* const, const uint32_t>;
-using test_fn = std::function<test_result_t(Widget* const)>;
-using test_collection_t = std::vector<test_result_t>;
-
-/* Walk all visible widgets in hierarchy, collecting those that pass test */
-template <typename TestFn>
-static void widget_collect_visible(Widget* const w, TestFn test, test_collection_t& collection) {
-    for (auto child : w->children()) {
-        if (!child->hidden()) {
-            const auto result = test(child);
-            if (result.first) {
-                collection.push_back(result);
-            }
-            widget_collect_visible(child, test, collection);
-        }
     }
 }
 
@@ -161,61 +140,50 @@ static int32_t rect_distances(
     }
 }
 
-void FocusManager::update(Widget* const top_widget, const KeyEvent event) {
-    if (mirror_widget_) {
-        if (mirror_widget_->on_key(event))
-            return;
-    }
+namespace {
 
-    if (focus_widget()) {
-        const auto focus_screen_rect = focus_widget()->screen_rect();
+// Keep only the best candidate and the first Back button in traversal order.
+// Strict comparison preserves the old first-in-tree tie break.
+struct FocusSearch {
+    KeyEvent event;
+    Rect from;
+    Widget* nearest{};
+    Widget* back{};
+    int32_t best{-1};
 
-        const auto test_fn = [&focus_screen_rect, event](ui::Widget* const w) -> test_result_t {
-            // if( w->drawn() && w->focusable() ) {
-            if (w->focusable()) {
-                const auto distance = rect_distances(event, focus_screen_rect, w->screen_rect());
-                if (distance >= 0) {
-                    return {w, distance};
+    void visit(Widget* parent, Point origin) {
+        for (auto* child : parent->children()) {
+            if (child->hidden()) continue;
+            const Rect rect = child->parent_rect() + origin;
+            if (child->focusable()) {
+                if (!back && child->id == -1) back = child;
+                if (event != KeyEvent::Back) {
+                    const auto distance = rect_distances(event, from, rect);
+                    if (distance >= 0 && (best < 0 || distance < best)) {
+                        best = distance;
+                        nearest = child;
+                    }
                 }
             }
-
-            return {nullptr, 0};
-        };
-
-        const auto find_back_fn = [](ui::Widget* const w) -> test_result_t {
-            if (w->focusable() && (w->id == -1))
-                return {w, 0};
-            else
-                return {nullptr, 0};
-        };
-
-        test_collection_t collection;
-        widget_collect_visible(top_widget, test_fn, collection);
-
-        const auto compare_fn = [](const test_result_t& a, const test_result_t& b) {
-            return a.second < b.second;
-        };
-
-        const auto nearest = std::min_element(collection.cbegin(), collection.cend(), compare_fn);
-        // Up and left to indicate back
-        if (event == KeyEvent::Back) {
-            collection.clear();
-            widget_collect_visible(top_widget, find_back_fn, collection);
-            if (!collection.empty())
-                set_focus_widget(collection[0].first);
-        } else if (nearest != collection.cend()) {
-            // focus->blur();
-            const auto new_focus = (*nearest).first;
-            set_focus_widget(new_focus);
-        } else {
-            if ((focus_widget()->id >= 0) && (event == KeyEvent::Left)) {
-                // Stuck left, move to back button
-                collection.clear();
-                widget_collect_visible(top_widget, find_back_fn, collection);
-                if (!collection.empty())
-                    set_focus_widget(collection[0].first);
-            }
+            if (event == KeyEvent::Back && back) return;
+            visit(child, rect.location());
+            if (event == KeyEvent::Back && back) return;
         }
+    }
+};
+
+}  // namespace
+
+void FocusManager::update(Widget* const top_widget, const KeyEvent event) {
+    if (mirror_widget_ && mirror_widget_->on_key(event)) return;
+    if (!focus_widget()) return;
+
+    FocusSearch search{event, focus_widget()->screen_rect()};
+    search.visit(top_widget, top_widget->screen_pos());
+    if (search.nearest) {
+        set_focus_widget(search.nearest);
+    } else if (search.back && (event == KeyEvent::Back || (event == KeyEvent::Left && focus_widget()->id >= 0))) {
+        set_focus_widget(search.back);
     }
 }
 

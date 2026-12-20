@@ -29,6 +29,7 @@
 #include "ui_settings.hpp"
 
 #include "ui_navigation.hpp"
+#include "ui_panels.hpp"
 #include "ui_receiver.hpp"
 #include "ui_touch_calibration.hpp"
 #include "ui_text_editor.hpp"
@@ -348,6 +349,42 @@ void SetTXLimitView::focus() {
 
 /* SetUIView *********************************************/
 
+void SetUIView::StatusToggle::paint(Painter& painter) {
+    const auto& c = Theme::chrome();
+    const Rect r = screen_rect();
+    const bool selected = has_focus() || highlighted();
+    const auto bg = selected ? c.elevated : c.surface;
+    const auto ink = value() ? c.accent_bright : c.text_off;
+    painter.fill_rectangle(r, bg);
+    painter.draw_bitmap({r.center().x() - 8, r.center().y() - 9}, bitmap(), ink, bg);
+    if (selected) draw_rounded_frame(painter, r, c.accent);
+    if (value()) painter.draw_hline({r.center().x() - 5, r.bottom() - 4}, 10, c.accent);
+}
+
+void SetUIView::StatusToggle::on_focus() {
+    static_cast<SetUIView*>(parent())->icon_label.set(name_);
+}
+
+void SetUIView::StatusToggle::on_blur() {
+    if (parent()) static_cast<SetUIView*>(parent())->icon_label.set("Lit = shown");
+}
+
+void SetUIView::StatusToggle::getAccessibilityText(std::string& result) {
+    result = name_;
+    result += value() ? " shown" : " hidden";
+}
+
+bool SetUIView::StatusToggle::on_touch(TouchEvent event) {
+    if (event.type == TouchEvent::Type::Start) focus();
+    if (event.type == TouchEvent::Type::Move && !screen_rect().contains(event.point)) {
+        set_highlighted(false);
+        set_dirty();
+        return true;
+    }
+    if (event.type == TouchEvent::Type::End && !highlighted()) return true;
+    return ImageToggle::on_touch(event);
+}
+
 SetUIView::SetUIView(NavigationView& nav) {
     add_children({&checkbox_disable_touchscreen,
                   &checkbox_bloff,
@@ -356,25 +393,22 @@ SetUIView::SetUIView(NavigationView& nav) {
                   &options_clockformat,
                   &checkbox_guireturnflag,
                   &labels,
-                  &toggle_camera,
-                  &toggle_sleep,
-                  &toggle_stealth,
-                  &toggle_converter,
-                  &toggle_bias_tee,
-                  &toggle_clock,
-                  &toggle_mute,
-                  &toggle_sd_card,
-                  &button_save,
-                  &button_cancel});
+                  &icon_label});
 
-    // Display "Disable speaker" option only if AK4951 Codec which has separate speaker/headphone control
-    if (audio::speaker_disable_supported()) {
-        add_child(&toggle_speaker);
+    // Keep touch targets and encoder order contiguous on all hardware variants.
+    const bool has_battery = battery::BatteryManagement::isDetected();
+    unsigned slot = 0;
+    for (auto* toggle : {&toggle_camera, &toggle_sleep, &toggle_stealth, &toggle_converter,
+                         &toggle_bias_tee, &toggle_clock, &toggle_mute, &toggle_speaker,
+                         &toggle_battery_icon, &toggle_battery_text, &toggle_sd_card}) {
+        if (toggle == &toggle_speaker && !audio::speaker_disable_supported()) continue;
+        if (!has_battery && (toggle == &toggle_battery_icon || toggle == &toggle_battery_text)) continue;
+        toggle->set_parent_rect({UI_POS_X_CENTER(27) + static_cast<int>(slot % 6) * 36,
+                                 182 + static_cast<int>(slot / 6) * 33, 34, 30});
+        add_child(toggle);
+        ++slot;
     }
-    if (battery::BatteryManagement::isDetected()) {
-        add_child(&toggle_battery_icon);
-        add_child(&toggle_battery_text);
-    }
+    add_children({&button_save, &button_cancel});
 
     checkbox_disable_touchscreen.set_value(pmem::disable_touchscreen());
     checkbox_showclock.set_value(!pmem::hide_clock());
@@ -878,11 +912,15 @@ AppSettingsView::AppSettingsView(
 
     ensure_directory(settings_dir);
 
+    const Color item_color = (Theme::id() == Theme::NextorixAmber)
+                                 ? Theme::chrome().text
+                                 : ui::Theme::getInstance()->fg_darkcyan->foreground;
+
     for (const auto& entry : std::filesystem::directory_iterator(settings_dir, u"*.ini")) {
         auto path = settings_dir / entry.path();
 
         menu_view.add_item({path.filename().string().substr(0, 26),
-                            ui::Theme::getInstance()->fg_darkcyan->foreground,
+                            item_color,
                             &bitmap_icon_file_text,
                             [this, path](KeyEvent) {
                                 nav_.push<TextEditorView>(path);
@@ -1265,11 +1303,10 @@ void SetSplash::focus() {
 /* SettingsMenuView **************************************/
 
 SettingsMenuView::SettingsMenuView(NavigationView& nav)
-    : nav_(nav) {
-    set_max_rows(2);  // allow wider buttons
-}
+    : BtnGridView{nav} {}
 
 void SettingsMenuView::on_populate() {
+    const auto item_color = Theme::id() == Theme::NextorixAmber ? Theme::chrome().accent_bright : Color::dark_cyan();
     const bool return_icon = pmem::show_gui_return_icon();
 
     if (return_icon) {
@@ -1277,30 +1314,30 @@ void SettingsMenuView::on_populate() {
     }
 
     add_items({
-        {"App Settings", ui::Color::dark_cyan(), &bitmap_icon_notepad, [this]() { nav_.push<AppSettingsView>(); }},
-        {"Audio", ui::Color::dark_cyan(), &bitmap_icon_speaker, [this]() { nav_.push<SetAudioView>(); }},
-        {"Calibration", ui::Color::dark_cyan(), &bitmap_icon_options_touch, [this]() { nav_.push<TouchCalibrationView>(); }},
-        {"TouchThreshold", ui::Color::dark_cyan(), &bitmap_icon_options_touch, [this]() { nav_.push<SetTouchscreenThresholdView>(); }},
-        {"Config Mode", ui::Color::dark_cyan(), &bitmap_icon_clk_ext, [this]() { nav_.push<SetConfigModeView>(); }},
-        {"Converter", ui::Color::dark_cyan(), &bitmap_icon_options_radio, [this]() { nav_.push<SetConverterSettingsView>(); }},
-        {"Date/Time", ui::Color::dark_cyan(), &bitmap_icon_options_datetime, [this]() { nav_.push<SetDateTimeView>(); }},
-        {"Encoder Dial", ui::Color::dark_cyan(), &bitmap_icon_setup, [this]() { nav_.push<SetEncoderDialView>(); }},
-        {"Buttons", ui::Color::dark_cyan(), &bitmap_icon_controls, [this]() { nav_.push<SetButtonsView>(); }},
-        {"Freq. Correct", ui::Color::dark_cyan(), &bitmap_icon_options_radio, [this]() { nav_.push<SetFrequencyCorrectionView>(); }},
-        {"P.Memory Mgmt", ui::Color::dark_cyan(), &bitmap_icon_memory, [this]() { nav_.push<SetPersistentMemoryView>(); }},
-        {"Radio", ui::Color::dark_cyan(), &bitmap_icon_options_radio, [this]() { nav_.push<SetRadioView>(); }},
-        {"TX Limit", ui::Color::dark_cyan(), &bitmap_icon_options_radio, [this]() { nav_.push<SetTXLimitView>(); }},
-        {"SD Card", ui::Color::dark_cyan(), &bitmap_icon_sdcard, [this]() { nav_.push<SetSDCardView>(); }},
-        {"User Interface", ui::Color::dark_cyan(), &bitmap_icon_options_ui, [this]() { nav_.push<SetUIView>(); }},
-        {"Display", ui::Color::dark_cyan(), &bitmap_icon_brightness, [this]() { nav_.push<SetDisplayView>(); }},
-        {"Menu Color", ui::Color::dark_cyan(), &bitmap_icon_brightness, [this]() { nav_.push<SetMenuColorView>(); }},
-        {"Theme", ui::Color::dark_cyan(), &bitmap_icon_setup, [this]() { nav_.push<SetThemeView>(); }},
-        {"Splash settings", ui::Color::dark_cyan(), &bitmap_icon_file_image, [this]() { nav_.push<SetSplash>(); }},
+        {"App Settings", item_color, &bitmap_icon_notepad, [this]() { nav_.push<AppSettingsView>(); }},
+        {"Audio", item_color, &bitmap_icon_speaker, [this]() { nav_.push<SetAudioView>(); }},
+        {"Calibration", item_color, &bitmap_icon_options_touch, [this]() { nav_.push<TouchCalibrationView>(); }},
+        {"TouchThreshold", item_color, &bitmap_icon_options_touch, [this]() { nav_.push<SetTouchscreenThresholdView>(); }},
+        {"Config Mode", item_color, &bitmap_icon_clk_ext, [this]() { nav_.push<SetConfigModeView>(); }},
+        {"Converter", item_color, &bitmap_icon_options_radio, [this]() { nav_.push<SetConverterSettingsView>(); }},
+        {"Date/Time", item_color, &bitmap_icon_options_datetime, [this]() { nav_.push<SetDateTimeView>(); }},
+        {"Encoder Dial", item_color, &bitmap_icon_setup, [this]() { nav_.push<SetEncoderDialView>(); }},
+        {"Buttons", item_color, &bitmap_icon_controls, [this]() { nav_.push<SetButtonsView>(); }},
+        {"Freq. Correct", item_color, &bitmap_icon_options_radio, [this]() { nav_.push<SetFrequencyCorrectionView>(); }},
+        {"P.Memory Mgmt", item_color, &bitmap_icon_memory, [this]() { nav_.push<SetPersistentMemoryView>(); }},
+        {"Radio", item_color, &bitmap_icon_options_radio, [this]() { nav_.push<SetRadioView>(); }},
+        {"TX Limit", item_color, &bitmap_icon_options_radio, [this]() { nav_.push<SetTXLimitView>(); }},
+        {"SD Card", item_color, &bitmap_sd_card_ok, [this]() { nav_.push<SetSDCardView>(); }},
+        {"User Interface", item_color, &bitmap_icon_options_ui, [this]() { nav_.push<SetUIView>(); }},
+        {"Display", item_color, &bitmap_icon_brightness, [this]() { nav_.push<SetDisplayView>(); }},
+        {"Menu Color", item_color, &bitmap_icon_brightness, [this]() { nav_.push<SetMenuColorView>(); }},
+        {"Theme", item_color, &bitmap_icon_setup, [this]() { nav_.push<SetThemeView>(); }},
+        {"Splash settings", item_color, &bitmap_icon_file_image, [this]() { nav_.push<SetSplash>(); }},
     });
 
-    if (battery::BatteryManagement::isDetected()) add_item({"Battery", ui::Color::dark_cyan(), &bitmap_icon_batt_icon, [this]() { nav_.push<SetBatteryView>(); }});
+    if (battery::BatteryManagement::isDetected()) add_item({"Battery", item_color, &bitmap_icon_batt_icon, [this]() { nav_.push<SetBatteryView>(); }});
 
-    add_external_items(nav_, app_location_t::SETTINGS, *this, return_icon ? 1 : 0);
+    add_external_items(nav_, AppCategory::Settings, *this, return_icon ? 1 : 0);
 }
 
 } /* namespace ui */

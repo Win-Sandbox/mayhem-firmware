@@ -95,7 +95,7 @@ void MetronomeView::focus() {
 void MetronomeView::stop_play() {
     if (playing_) {
         playing_ = false;
-        button_play_stop.set_bitmap(&bitmap_icon_replay);
+        button_play_stop.set_bitmap(&bitmap_play);
         baseband::request_beep_stop();
         progressbar.set_value(0);
         progressbar.set_style(Theme::getInstance()->fg_light);

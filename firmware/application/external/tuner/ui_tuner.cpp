@@ -178,7 +178,7 @@ void TunerView::update_current_note() {
 void TunerView::stop_play() {
     baseband::request_beep_stop();
     current_note_playing = false;
-    button_play_stop.set_bitmap(&bitmap_icon_replay);
+    button_play_stop.set_bitmap(&bitmap_play);
 }
 
 void TunerView::play_change_note() {

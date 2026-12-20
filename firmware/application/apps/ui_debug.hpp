@@ -446,7 +446,6 @@ class PralineDebugMenuView : public BtnGridView {
     std::string title() const override { return "Pro Debug"; };
 
    private:
-    NavigationView& nav_;
     void on_populate() override;
 };
 
@@ -1403,7 +1402,6 @@ class DebugPeripheralsMenuView : public BtnGridView {
     std::string title() const override { return "Peripherals"; };
 
    private:
-    NavigationView& nav_;
     void on_populate() override;
 };
 
@@ -1421,7 +1419,6 @@ class DebugMenuView : public BtnGridView {
     std::string title() const override { return "Debug"; };
 
    private:
-    NavigationView& nav_;
     void on_populate() override;
 };
 

@@ -128,11 +128,13 @@ class Widget {
 
     void drawn(bool v);
     bool drawn() { return flags.drawn; };
+    bool opaque() const { return flags.opaque; }
 
     bool highlighted() const;
     void set_highlighted(const bool value);
 
    protected:
+    void set_opaque() { flags.opaque = true; }
     void dirty_overlapping_children_in_rect(const Rect& child_rect);
 
    private:
@@ -146,6 +148,7 @@ class Widget {
         bool hidden : 1;       // Hide widget and children.
         bool focusable : 1;    // Widget can receive focus.
         bool highlighted : 1;  // Show in a highlighted style.
+        bool opaque : 1;       // Paints every pixel, including child content.
         bool drawn : 1;        // Object was drawn during last paint.
     };
 
@@ -154,6 +157,7 @@ class Widget {
         .hidden = false,
         .focusable = false,
         .highlighted = false,
+        .opaque = false,
         .drawn = false,
     };
 
@@ -264,6 +268,7 @@ class LiveDateTime : public Widget {
    public:
     LiveDateTime(Rect parent_rect);
     ~LiveDateTime();
+    void on_show() override;
 
     void paint(Painter& painter) override;
 
@@ -279,6 +284,7 @@ class LiveDateTime : public Widget {
     void on_tick_second();
 
     uint16_t init_delay = 4;
+    uint8_t first_changed_{};
     bool hide_clock = false;
     bool date_enabled = true;
     bool seconds_enabled = false;

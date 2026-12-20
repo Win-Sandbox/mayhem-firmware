@@ -21,6 +21,7 @@
 
 #include "usb_serial_shell.hpp"
 #include "event_m0.hpp"
+#include "ui_app_menu.hpp"
 #include "baseband_api.hpp"
 #include "core_control.hpp"
 #include "bitmap.hpp"
@@ -1198,10 +1199,11 @@ static void cmd_sysinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
         "M0 cpu%: " + to_string_dec_uint(utilisation) + "\r\n" +
         "M4 heap: " + to_string_dec_uint(shared_memory.m4_heap_usage) + "\r\n" +
         "M4 stack: " + to_string_dec_uint(shared_memory.m4_stack_usage) + "\r\n" +
-        "M0 cpu%: " + to_string_dec_uint(shared_memory.m4_performance_counter) + "\r\n" +
+        "M4 cpu%: " + to_string_dec_uint(shared_memory.m4_performance_counter) + "\r\n" +
         "M4 miss: " + to_string_dec_uint(shared_memory.m4_buffer_missed) + "\r\n" +
         "uptime: " + to_string_dec_uint(chTimeNow() / CH_FREQUENCY) + "\r\n";
 
+    info += "Menu ms: " + to_string_dec_uint(ui::app_menu::last_menu_ms.load(std::memory_order_relaxed)) + "\r\n";
     fillOBuffer(&((SerialUSBDriver*)chp)->oqueue, (const uint8_t*)info.c_str(), info.length());
     return;
 }

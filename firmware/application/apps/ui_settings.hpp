@@ -322,16 +322,16 @@ class SetUIView : public View {
 
    private:
     Checkbox checkbox_disable_touchscreen{
-        {3 * 8, 1 * 16},
-        20,
+        {UI_POS_X_CENTER(26), 8},
+        21,
         "Disable touchscreen"};
 
     Checkbox checkbox_bloff{
-        {3 * 8, 3 * 16},
-        20,
-        "Backlight off after:"};
+        {UI_POS_X_CENTER(26), 38},
+        21,
+        "Backlight timeout"};
     OptionsField options_bloff{
-        {60, 4 * 16 + 8},
+        {UI_POS_X_CENTER(26) + 28, 64},
         20,
         {
             {"5 seconds", backlight_timeout_t::Timeout5Sec},
@@ -345,75 +345,60 @@ class SetUIView : public View {
         }};
 
     Checkbox checkbox_showclock{
-        {3 * 8, 6 * 16},
-        20,
-        "Show clock with:"};
+        {UI_POS_X_CENTER(26), 86},
+        21,
+        "Show clock"};
 
     OptionsField options_clockformat{
-        {60, 7 * 16 + 8},
+        {UI_POS_X_CENTER(26) + 28, 112},
         20,
         {{"time only", 0},
          {"time and date", 1}}};
 
     Checkbox checkbox_guireturnflag{
-        {3 * 8, 9 * 16},
-        20,
-        "Back button in menu"};
+        {UI_POS_X_CENTER(26), 134},
+        21,
+        "Show menu back button"};
 
-    Labels labels{
-        {{3 * 8, 11 * 16}, "Show/Hide Status Icons", Theme::getInstance()->fg_light->foreground},
+    class StatusToggle final : public ImageToggle {
+       public:
+        StatusToggle(const Bitmap& icon, const char* name)
+            : ImageToggle{{}, &icon}, name_{name} {}
+        StatusToggle(const StatusToggle&) = delete;
+        StatusToggle& operator=(const StatusToggle&) = delete;
+        void paint(Painter& painter) override;
+        void on_focus() override;
+        void on_blur() override;
+        bool on_touch(TouchEvent event) override;
+        void getAccessibilityText(std::string& result) override;
+
+       private:
+        const char* const name_;
     };
 
-    ImageToggle toggle_camera{
-        {2 * 8, 12 * 16 + 2, 16, 16},
-        &bitmap_icon_camera};
+    Labels labels{
+        {{UI_POS_X_CENTER(27), 162}, "STATUS ICONS", Theme::chrome().accent_bright},
+    };
+    Text icon_label{{UI_POS_X_CENTER(27) + 104, 162, 112, 16}, "Lit = shown"};
 
-    ImageToggle toggle_sleep{
-        {4 * 8, 12 * 16 + 2, 16, 16},
-        &bitmap_icon_sleep};
-
-    ImageToggle toggle_stealth{
-        {6 * 8, 12 * 16 + 2, 16, 16},
-        &bitmap_icon_stealth};
-
-    ImageToggle toggle_converter{
-        {8 * 8, 12 * 16 + 2, 16, 16},
-        &bitmap_icon_upconvert};
-
-    ImageToggle toggle_bias_tee{
-        {10 * 8, 12 * 16 + 2, 16, 16},
-        &bitmap_icon_biast_off};
-
-    ImageToggle toggle_clock{
-        {12 * 8, 12 * 16 + 2, 8, 16},
-        &bitmap_icon_clk_ext};
-
-    ImageToggle toggle_mute{
-        {13 * 8, 12 * 16 + 2, 16, 16},
-        &bitmap_icon_speaker_and_headphones_mute};
-
-    ImageToggle toggle_speaker{
-        {15 * 8, 12 * 16 + 2, 16, 16},
-        &bitmap_icon_speaker_mute};
-
-    ImageToggle toggle_battery_icon{
-        {17 * 8, 12 * 16 + 2, 16, 16},
-        &bitmap_icon_batt_icon};
-
-    ImageToggle toggle_battery_text{
-        {19 * 8, 12 * 16 + 2, 16, 16},
-        &bitmap_icon_batt_text};
-
-    ImageToggle toggle_sd_card{
-        {21 * 8, 12 * 16 + 2, 16, 16},
-        &bitmap_sd_card_ok};
+    StatusToggle toggle_camera{bitmap_icon_camera, "Camera"};
+    StatusToggle toggle_sleep{bitmap_icon_sleep, "Sleep"};
+    StatusToggle toggle_stealth{bitmap_icon_stealth, "Stealth"};
+    StatusToggle toggle_converter{bitmap_icon_upconvert, "Converter"};
+    StatusToggle toggle_bias_tee{bitmap_icon_biast_off, "Bias tee"};
+    StatusToggle toggle_clock{bitmap_icon_clk_ext, "Clock source"};
+    StatusToggle toggle_mute{bitmap_icon_speaker_and_headphones_mute, "Audio mute"};
+    StatusToggle toggle_speaker{bitmap_icon_speaker_mute, "Speaker"};
+    StatusToggle toggle_battery_icon{bitmap_icon_batt_icon, "Battery"};
+    StatusToggle toggle_battery_text{bitmap_icon_batt_text, "Battery %"};
+    StatusToggle toggle_sd_card{bitmap_sd_card_ok, "SD card"};
 
     Button button_save{
-        {UI_POS_X_CENTER(12) - UI_POS_WIDTH(8), UI_POS_Y_BOTTOM(4), UI_POS_WIDTH(12), UI_POS_HEIGHT(2)},
+        {UI_POS_X_CENTER(27), UI_POS_Y_BOTTOM(4), UI_POS_WIDTH(12), UI_POS_HEIGHT(2)},
         "Save"};
 
     Button button_cancel{
-        {UI_POS_X_CENTER(16) + UI_POS_WIDTH(8), UI_POS_Y_BOTTOM(4), UI_POS_WIDTH(12), UI_POS_HEIGHT(2)},
+        {UI_POS_X_CENTER(27) + 120, UI_POS_Y_BOTTOM(4), UI_POS_WIDTH(12), UI_POS_HEIGHT(2)},
         "Cancel"};
 };
 
@@ -1094,8 +1079,6 @@ class SettingsMenuView : public BtnGridView {
     std::string title() const override { return "Settings"; };
 
    private:
-    NavigationView& nav_;
-
     void on_populate() override;
 };
 

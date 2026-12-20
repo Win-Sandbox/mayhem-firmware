@@ -1,42 +1,28 @@
 #include "ui_notifications.hpp"
 
 #include "ui_navigation.hpp"
+#include "ui_panels.hpp"
 
 extern ui::SystemView* system_view_ptr;
 
 namespace ui {
 
-// Defined in ui_navigation.cpp (shared with ModalMessageView): Nextorix
-// double-line panel on r, surface fill of its inside except the holes.
-void paint_nx_panel(Painter& painter, Rect r, Color frame, const Rect* holes, size_t n);
-
-namespace {
-
-// Outer frame, 1px gap, inner frame: content starts 3px inside the entry.
-constexpr int frame_inset = 3;
-
-}  // namespace
-
 NotificationEntryView::NotificationEntryView(NotificationEntry entry, NotificationView* notifhandler)
     : entry_(std::move(entry)), notifhandler_(notifhandler) {
-    // The frame is drawn by paint(); background/border stay unused members.
     add_children({&title_text, &message_text, &close_button});
-    title_text.set_parent_rect({frame_inset, frame_inset, UI_POS_WIDTH_REMAINING(4) - 2 * frame_inset, UI_POS_HEIGHT(1)});
-    close_button.set_parent_rect({UI_POS_X_RIGHT(4) - frame_inset, frame_inset, UI_POS_WIDTH(4), UI_POS_HEIGHT(2)});
-    if (entry_.icon != NOTIF_ICON_NONE) {
+    constexpr int margin = 8;
+    const bool has_icon = entry_.icon == NOTIF_ICON_MESSAGE;
+    const int left = has_icon ? margin + 20 : margin;
+    const int right = UI_POS_X_RIGHT(4) - 2 * margin;
+    title_text.set_parent_rect({left, 5, right - left, UI_POS_HEIGHT(1)});
+    message_text.set_parent_rect({margin, 23, right - margin, UI_POS_HEIGHT(2)});
+    close_button.set_parent_rect({right + margin, 12, UI_POS_WIDTH(4), 36});
+    if (has_icon) {
         add_child(&icon_image);
-        icon_image.set_parent_rect({frame_inset, UI_POS_Y(1) + frame_inset, UI_POS_WIDTH(2), UI_POS_HEIGHT(1)});
-        icon_image.set_foreground(Theme::chrome().text);
-        icon_image.set_background(Theme::chrome().surface);
-        message_text.set_parent_rect({UI_POS_X(2) + 5, UI_POS_Y(1) + frame_inset, UI_POS_WIDTH_REMAINING(7), UI_POS_HEIGHT(2)});
-        if (entry_.icon == NOTIF_ICON_MESSAGE) {
-            icon_image.set_bitmap(&bitmap_icon_pocsag);
-        }
-
-    } else {
-        message_text.set_parent_rect({UI_POS_X(1), UI_POS_Y(1) + frame_inset, UI_POS_WIDTH_REMAINING(5) - frame_inset, UI_POS_HEIGHT(2)});
+        icon_image.set_parent_rect({margin, 5, 16, 16});
+        icon_image.set_bitmap(&bitmap_icon_pocsag);
     }
-    title_text.set_style(Theme::surface_style(SurfaceText::Accent));
+    title_text.set_style(Theme::surface_style(SurfaceText::AccentBright));
     title_text.set(entry_.title);
     message_text.set_style(Theme::surface_style(SurfaceText::Text));
     message_text.set(entry_.message);
@@ -50,7 +36,6 @@ NotificationEntryView::NotificationEntryView(NotificationEntry entry, Notificati
     message_text.on_select = [this](Text&) {
         if (!entry_.source_app.empty() && notifhandler_) {
             notifhandler_->open_notification(entry_.source_app);
-            // notifhandler_->remove_notification(entry_.id);
         }
     };
     title_text.on_select = message_text.on_select;
@@ -60,9 +45,9 @@ void NotificationEntryView::paint(Painter& painter) {
     const auto& chrome = Theme::chrome();
     // Children are repainted right after this; take their colours from the
     // current theme.
-    title_text.set_style(Theme::surface_style(SurfaceText::Accent));
+    title_text.set_style(Theme::surface_style(SurfaceText::AccentBright));
     message_text.set_style(Theme::surface_style(SurfaceText::Text));
-    icon_image.set_foreground(chrome.text);
+    icon_image.set_foreground(chrome.accent);
     icon_image.set_background(chrome.surface);
 
     // The children paint all of their rects (the icon only when it has a
@@ -117,7 +102,7 @@ void NotificationView::rearrange_notifications() {
         remove_child(children().back());
     }
 
-    const int entry_height = UI_POS_HEIGHT(3) + 2 * frame_inset;
+    const int entry_height = UI_POS_HEIGHT(3) + 12;
     int index = 0;
 
     for (auto& view_ptr : notification_views_) {

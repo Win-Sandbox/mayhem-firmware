@@ -42,7 +42,7 @@ class NotificationEntry {
     }
 
    private:
-    uint16_t current_time = 0;
+    uint32_t current_time = 0;  // A one-second tick can pass UINT16_MAX.
 };
 
 class NotificationEntryView : public View {
@@ -53,12 +53,10 @@ class NotificationEntryView : public View {
 
     void paint(Painter& painter) override;
 
-    ui::Rectangle background{{1, 1, UI_POS_MAXWIDTH - 2, UI_POS_HEIGHT(3) - 2}, Theme::getInstance()->bg_darkest->background};
-    ui::Rectangle border{{0, 0, UI_POS_MAXWIDTH, UI_POS_HEIGHT(3) + 1}, Theme::getInstance()->bg_light->background};
-    ui::Text title_text{{UI_POS_X(0) + 1, UI_POS_Y(0) + 1, UI_POS_WIDTH_REMAINING(4) - 3, UI_POS_HEIGHT(1)}, ""};
-    ui::Text message_text{{UI_POS_X(1), UI_POS_Y(1), UI_POS_WIDTH_REMAINING(5) - 1, UI_POS_HEIGHT(2)}, ""};
-    ui::Image icon_image{};  // 16*16 bitmap
-    ui::Button close_button{{UI_POS_X_RIGHT(4) - 2, UI_POS_Y(0) + 1, UI_POS_WIDTH(4), UI_POS_HEIGHT(2)}, "X"};
+    ui::Text title_text{};
+    ui::Text message_text{};
+    ui::Image icon_image{};
+    ui::Button close_button{{}, "X"};
 
     uint16_t id() const { return entry_.id; }
     NotificationEntry* entry() { return &entry_; }

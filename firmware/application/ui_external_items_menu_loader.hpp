@@ -59,7 +59,9 @@ class ExternalItemsMenuLoader {
         int32_t desired_position;
     };
 
-    static std::vector<GridItemEx> load_external_items(app_location_t, NavigationView&);
+    static std::vector<GridItemEx> load_external_items(AppCategory, NavigationView&);
+    static void usb_file_activity(bool open, bool modified = false);
+    static void warm_cache();
     ExternalItemsMenuLoader() = delete;
     static bool run_external_app(ui::NavigationView&, const std::string& app_name);
     static bool run_standalone_app(ui::NavigationView&, std::filesystem::path);

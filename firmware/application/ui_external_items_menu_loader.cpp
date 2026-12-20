@@ -1,6 +1,10 @@
 #include "ui_external_items_menu_loader.hpp"
 
 #include "sd_card.hpp"
+#include "ui_app_menu.hpp"
+
+#include <atomic>
+#include <memory>
 #include "file_path.hpp"
 #include "ui_standalone_view.hpp"
 
@@ -62,7 +66,131 @@ bool valid_standalone_metadata(uint32_t version, const uint8_t (&name)[16], app_
            binary_size >= header_size && binary_size <= 64 * 1024;
 }
 
+bool read_menu_header(File& app, application_information_t& info) {
+    const auto file_size = app.size();
+    if (file_size < sizeof(info) + sizeof(uint32_t) ||
+        file_size > portapack::memory::map::m4_code.size() + sizeof(uint32_t) ||
+        file_size % sizeof(uint32_t) != 0 ||
+        !read_image_exact(app, &info, sizeof(info)) ||
+        !valid_menu_name(info.app_name, info.menu_location))
+        return false;
+
+    if (info.header_version != CURRENT_HEADER_VERSION)
+        return false;
+    return true;
+}
+
+bool read_menu_header(File& app, standalone_application_information_t& info) {
+    if (!read_image_exact(app, &info, offsetof(standalone_application_information_t, initialize)) ||
+        !valid_standalone_metadata(info.header_version, info.app_name,
+                                   info.menu_location, app.size()))
+        return false;
+    return true;
+}
+
+using app_menu::CategoryIndex;
+using std::filesystem::directory_iterator;
+
+CategoryIndex categories{};
+std::atomic<bool> invalidate_pending{false};
+std::atomic<bool> usb_open{false};
+std::atomic<systime_t> usb_idle_since{0};
+uint16_t mount_id{};
+directory_iterator pending{};
+std::unique_ptr<File> pending_reader;
+size_t position{};
+enum class ScanPhase { Idle, Apps, Standalone, Done };
+ScanPhase phase{};
+
+CategoryIndex::Key file_key(const std::filesystem::directory_entry& entry) {
+    return CategoryIndex::key(entry.fname, entry.fsize, entry.fdate, entry.ftime);
+}
+
+void prepare_index() {
+    if (mount_id == sd_card::fs.id && !invalidate_pending.load(std::memory_order_relaxed)) return;
+    invalidate_pending.store(false, std::memory_order_relaxed);
+    mount_id = sd_card::fs.id;
+    categories.clear();
+    pending = directory_iterator{};
+    pending_reader.reset();
+    position = 0;
+    phase = ScanPhase::Idle;
+}
+
+void finish_scan() {
+    pending = directory_iterator{};
+    pending_reader.reset();
+    phase = ScanPhase::Done;
+}
+
+// A File embeds a sector buffer. Reuse a single heap allocation for the
+// entire pass, but release the FAT handle before returning to the event loop.
+template <typename Info>
+bool read_header_at(std::unique_ptr<File>& reader, const std::filesystem::path& path, Info& info) {
+    if (!reader) reader = std::make_unique<File>();
+    if (reader->open(path)) return false;
+    const bool ok = read_menu_header(*reader, info);
+    reader->close();
+    return ok;
+}
+
+template <typename Info>
+void cache_header(const std::filesystem::directory_entry& entry) {
+    Info info{};
+    if (!read_header_at(pending_reader, apps_dir / entry.path(), info)) return;
+    const auto category = app_category(info.menu_location, reinterpret_cast<const char*>(info.app_name));
+    categories.put(position, file_key(entry), static_cast<uint8_t>(category));
+}
+
 }  // namespace
+
+void ExternalItemsMenuLoader::usb_file_activity(bool open, bool modified) {
+    // USB and UI run on different threads. Only the UI may touch the cursor.
+    if (!open) {
+        if (modified) invalidate_pending.store(true, std::memory_order_relaxed);
+        usb_idle_since.store(chTimeNow(), std::memory_order_relaxed);
+    }
+    usb_open.store(open, std::memory_order_release);
+}
+
+void ExternalItemsMenuLoader::warm_cache() {
+    if (sd_card::status() != sd_card::Status::Mounted) return;
+    // Batch uploads alternate between write and readback. Wait for the end
+    // of a batch instead of restarting two directory scans on each close.
+    if (usb_open.load(std::memory_order_acquire)) return;
+    const auto idle_since = usb_idle_since.load(std::memory_order_relaxed);
+    if (idle_since && chTimeNow() - idle_since < MS2ST(1200)) return;
+    prepare_index();
+    if (phase == ScanPhase::Done) return;
+    if (phase == ScanPhase::Idle) {
+        phase = ScanPhase::Apps;
+        pending = directory_iterator{apps_dir, u"*.ppma"};
+    }
+
+    // At most two file headers per idle home frame. Yield after the first
+    // slow read. Use the exact same filters and order as the foreground scan.
+    const auto start = chTimeNow();
+    for (int count = 0; count < 2; ++count) {
+        if (usb_open.load(std::memory_order_acquire)) return;
+        if (position >= CategoryIndex::capacity) return finish_scan();
+        if (!(pending != directory_iterator{})) {
+            if (phase == ScanPhase::Standalone) return finish_scan();
+            phase = ScanPhase::Standalone;
+            pending = directory_iterator{apps_dir, u"*.ppmp"};
+            if (!(pending != directory_iterator{})) return finish_scan();
+        }
+        const auto& entry = *pending;
+        if (std::filesystem::is_regular_file(entry.status())) {
+            if (phase == ScanPhase::Standalone)
+                cache_header<standalone_application_information_t>(entry);
+            else
+                cache_header<application_information_t>(entry);
+            ++position;
+        }
+        ++pending;
+        if (chTimeNow() - start >= MS2ST(2)) break;
+    }
+}
 
 // iterates over all possible ext apps-s, and if it is runnable on the current system, it'll call the callback, and pass minimal info. used to print to console, and for autostart setting's app list. where the minimal info is enough
 // please keep in sync with load_external_items
@@ -93,29 +221,14 @@ bool valid_standalone_metadata(uint32_t version, const uint8_t (&name)[16], app_
     if (sd_card::status() != sd_card::Status::Mounted)
         return;
 
+    std::unique_ptr<File> reader;
     for (const auto& entry : std::filesystem::directory_iterator(apps_dir, u"*.ppma")) {
         if (!std::filesystem::is_regular_file(entry.status()))
             continue;
         const auto filename = entry.path();
         auto filePath = apps_dir / filename;
-        File app;
-
-        auto openError = app.open(filePath);
-        if (openError)
-            continue;
-
         application_information_t application_information = {};
-
-        const auto file_size = app.size();
-        if (file_size < sizeof(application_information) + sizeof(uint32_t) ||
-            file_size > portapack::memory::map::m4_code.size() + sizeof(uint32_t) ||
-            file_size % sizeof(uint32_t) != 0 ||
-            !read_image_exact(app, &application_information, sizeof(application_information)) ||
-            !valid_menu_name(application_information.app_name, application_information.menu_location))
-            continue;
-
-        if (application_information.header_version != CURRENT_HEADER_VERSION)
-            continue;
+        if (!read_header_at(reader, filePath, application_information)) continue;
 
         bool versionMatches = VERSION_MD5 == application_information.app_version;
 
@@ -131,26 +244,16 @@ bool valid_standalone_metadata(uint32_t version, const uint8_t (&name)[16], app_
             continue;
         const auto filename = entry.path();
         auto filePath = apps_dir / filename;
-        File app;
-
-        auto openError = app.open(filePath);
-        if (openError)
-            continue;
-
         standalone_application_information_t application_information = {};
-
-        if (!read_image_exact(app, &application_information, offsetof(standalone_application_information_t, initialize)) ||
-            !valid_standalone_metadata(application_information.header_version, application_information.app_name,
-                                       application_information.menu_location, app.size()))
-            continue;
+        if (!read_header_at(reader, filePath, application_information)) continue;
 
         const auto appshortname = filename.stem().string();
-        AppInfoConsole appInfoConsole = {appshortname.c_str(), reinterpret_cast<char*>(&application_information.app_name[0]), application_information.menu_location};
+        AppInfoConsole appInfoConsole = {appshortname.c_str(), reinterpret_cast<char*>(&application_information.app_name[0]), application_information.menu_location, true};
         callback(appInfoConsole);
     }
 }
 
-/* static */ std::vector<ExternalItemsMenuLoader::GridItemEx> ExternalItemsMenuLoader::load_external_items(app_location_t app_location, NavigationView& nav) {
+/* static */ std::vector<ExternalItemsMenuLoader::GridItemEx> ExternalItemsMenuLoader::load_external_items(AppCategory category, NavigationView& nav) {
     std::vector<GridItemEx> external_apps;
 
     auto dev = (i2cdev::I2cDev_PPmod*)i2cdev::I2CDevManager::get_dev_by_model(I2C_DEVMDL::I2CDECMDL_PPMOD);
@@ -165,15 +268,16 @@ bool valid_standalone_metadata(uint32_t version, const uint8_t (&name)[16], app_
                     continue;
                 }
 
-                if (appInfo->menu_location != app_location) {
-                    continue;
-                }
-
                 if (!valid_standalone_metadata(appInfo->header_version, appInfo->app_name, appInfo->menu_location, appInfo->binary_size))
                     continue;
 
+                const auto* name = reinterpret_cast<const char*>(appInfo->app_name);
+                if (app_category(appInfo->menu_location, name) != category)
+                    continue;
+
                 GridItemEx gridItem = {};
-                gridItem.text = reinterpret_cast<char*>(&appInfo->app_name[0]);
+                gridItem.text = name;
+                gridItem.detail = app_mode(appInfo->menu_location, name);
 
                 gridItem.color = Color((uint16_t)appInfo->icon_color);
 
@@ -226,37 +330,34 @@ bool valid_standalone_metadata(uint32_t version, const uint8_t (&name)[16], app_
     if (sd_card::status() != sd_card::Status::Mounted)
         return external_apps;
 
+    prepare_index();
+    // A foreground scan also finishes the background pass. Never keep an
+    // open directory while the user is in another application.
+    finish_scan();
+    size_t next_slot = 0;
+    std::unique_ptr<File> reader;
+
     for (const auto& entry : std::filesystem::directory_iterator(apps_dir, u"*.ppma")) {
         if (!std::filesystem::is_regular_file(entry.status()))
             continue;
+        const auto slot = next_slot++;
+        const auto key = file_key(entry);
+        const auto cached = categories.lookup(slot, key);
+        if (cached != CategoryIndex::unknown && cached != static_cast<uint8_t>(category)) continue;
         const auto filename = entry.path();
         auto filePath = apps_dir / filename;
-        File app;
-
-        auto openError = app.open(filePath);
-        if (openError)
-            continue;
-
         application_information_t application_information = {};
-
-        const auto file_size = app.size();
-        if (file_size < sizeof(application_information) + sizeof(uint32_t) ||
-            file_size > portapack::memory::map::m4_code.size() + sizeof(uint32_t) ||
-            file_size % sizeof(uint32_t) != 0 ||
-            !read_image_exact(app, &application_information, sizeof(application_information)) ||
-            !valid_menu_name(application_information.app_name, application_information.menu_location))
-            continue;
-
-        if (application_information.menu_location != app_location)
-            continue;
-
-        if (application_information.header_version != CURRENT_HEADER_VERSION)
-            continue;
+        if (!read_header_at(reader, filePath, application_information)) continue;
+        const auto* name = reinterpret_cast<const char*>(application_information.app_name);
+        const auto actual = app_category(application_information.menu_location, name);
+        categories.put(slot, key, static_cast<uint8_t>(actual));
+        if (actual != category) continue;
 
         bool versionMatches = VERSION_MD5 == application_information.app_version;
 
         GridItemEx gridItem = {};
-        gridItem.text = reinterpret_cast<char*>(&application_information.app_name[0]);
+        gridItem.text = name;
+        gridItem.detail = app_mode(application_information.menu_location, name);
 
         if (versionMatches) {
             gridItem.color = Color((uint16_t)application_information.icon_color);
@@ -276,6 +377,7 @@ bool valid_standalone_metadata(uint32_t version, const uint8_t (&name)[16], app_
             gridItem.color = Theme::getInstance()->fg_light->foreground;
 
             gridItem.bitmap = &bitmap_sd_card_error;
+            gridItem.detail = "VER";
 
             gridItem.on_select = [&nav]() {
                 nav.display_modal("App version mismatch", "Replace APPS with the\nfolder from this firmware\nbuild, then reopen.");
@@ -290,26 +392,22 @@ bool valid_standalone_metadata(uint32_t version, const uint8_t (&name)[16], app_
     for (const auto& entry : std::filesystem::directory_iterator(apps_dir, u"*.ppmp")) {
         if (!std::filesystem::is_regular_file(entry.status()))
             continue;
+        const auto slot = next_slot++;
+        const auto key = file_key(entry);
+        const auto cached = categories.lookup(slot, key);
+        if (cached != CategoryIndex::unknown && cached != static_cast<uint8_t>(category)) continue;
         const auto filename = entry.path();
         auto filePath = apps_dir / filename;
-        File app;
-
-        auto openError = app.open(filePath);
-        if (openError)
-            continue;
-
         standalone_application_information_t application_information = {};
-
-        if (!read_image_exact(app, &application_information, offsetof(standalone_application_information_t, initialize)) ||
-            !valid_standalone_metadata(application_information.header_version, application_information.app_name,
-                                       application_information.menu_location, app.size()))
-            continue;
-
-        if (application_information.menu_location != app_location)
-            continue;
+        if (!read_header_at(reader, filePath, application_information)) continue;
+        const auto* name = reinterpret_cast<const char*>(application_information.app_name);
+        const auto actual = app_category(application_information.menu_location, name);
+        categories.put(slot, key, static_cast<uint8_t>(actual));
+        if (actual != category) continue;
 
         GridItemEx gridItem = {};
-        gridItem.text = reinterpret_cast<char*>(&application_information.app_name[0]);
+        gridItem.text = name;
+        gridItem.detail = app_mode(application_information.menu_location, name);
 
         gridItem.color = Color((uint16_t)application_information.icon_color);
 

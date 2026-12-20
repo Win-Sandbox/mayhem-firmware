@@ -104,7 +104,7 @@ class TunerView : public View {
     NewButton button_play_stop{
         {UI_POS_X(0), 16 * 16, screen_width, screen_height - 16 * 16},
         {},
-        &bitmap_icon_replay,
+        &bitmap_play,
         Theme::getInstance()->fg_red->foreground};
 
     // TODO: load from file DB

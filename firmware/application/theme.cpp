@@ -94,20 +94,20 @@ constexpr ThemeChrome chrome_dark{
     .text_off = {96, 96, 96},
 };
 
+// Nextorix dark palette, quantised to the LCD's RGB565 by Color.
 constexpr ThemeChrome chrome_amber{
-    .canvas = {0, 0, 0},
-    .surface = {11, 13, 16},
-    .elevated = {20, 24, 31},
-    // #FF8C00 -> RGB565 0xFC60. Official site amber #FF7F00 -> RGB565 0xFBE0 (swap this one line to switch).
-    .accent = {255, 140, 0},
-    .accent_bright = {255, 176, 32},
-    .border = {102, 56, 0},
-    .border_muted = {51, 28, 0},
-    .ok = {0, 230, 118},
-    .alert = {255, 59, 48},
-    .text = {216, 222, 233},
-    .text_dim = {122, 130, 142},
-    .text_off = {62, 68, 80},
+    .canvas = Color::RGB(0x151619),
+    .surface = Color::RGB(0x1e1f23),
+    .elevated = Color::RGB(0x28292e),
+    .accent = Color::RGB(0xff7f00),
+    .accent_bright = Color::RGB(0xffa04b),
+    .border = Color::RGB(0x48494f),
+    .border_muted = Color::RGB(0x37383c),
+    .ok = Color::RGB(0x57d6a2),
+    .alert = Color::RGB(0xff6159),
+    .text = Color::RGB(0xf8f7f4),
+    .text_dim = Color::RGB(0xb6b7bc),
+    .text_off = Color::RGB(0x75767e),
 };
 
 constexpr size_t style_count = 24;

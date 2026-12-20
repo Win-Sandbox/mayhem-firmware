@@ -23,10 +23,10 @@
 
 """Report per-function stack frame sizes for an ELF or object file.
 
-The M0 process stack is 4 kB total (__process_stack_size__ in LPC43xx_M0.ld),
+The M0 process stack is 5 KiB by default (__process_stack_size__ in LPC43xx_M0.ld),
 shared by the whole UI thread including external apps. A guru that says
-"Stack Overflow" is a hard fault where get_free_stack_space() < 16, i.e. the
-4 kB really was consumed - it is not a heap problem.
+"Stack Overflow" is a hard fault with fewer than 16 untouched 32-bit words
+at the base of this stack. The stack size is read from the linked ELF when available.
 
 Watch out for anything holding a File: _FS_TINY is 0 and _MAX_SS is 512 in
 ffconf.h, so every FIL carries a 512 byte sector cache and a File local costs
@@ -56,7 +56,7 @@ import subprocess
 import sys
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-M0_STACK_BYTES = 4096
+DEFAULT_STACK_BYTES = 5 * 1024
 
 REG_ORDER = ['r0', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7',
              'r8', 'r9', 'sl', 'fp', 'ip', 'sp', 'lr', 'pc']
@@ -133,7 +133,7 @@ def frame_sizes(tc, path):
                 v = regval.get(m.group(1))
                 if v and v > 0x80000000:
                     adjust = 0x100000000 - v
-                    if adjust <= 2 * M0_STACK_BYTES:
+                    if adjust <= 2 * DEFAULT_STACK_BYTES:
                         total += adjust
 
             m = re.search(r'\bpush(?:\.w)?\s+\{(.+)\}', line)
@@ -168,12 +168,16 @@ def main():
         sys.exit("error: no such file: " + args.path)
 
     tc = find_toolchain(args.toolchain)
+    symbols = subprocess.run([tc + "objdump", "-t", args.path],
+                             capture_output=True, text=True, check=True).stdout
+    symbol = re.search(r"^([0-9a-fA-F]+)\s+.*\b__process_stack_size__$", symbols, re.M)
+    stack_bytes = int(symbol[1], 16) if symbol else DEFAULT_STACK_BYTES
     sizes = frame_sizes(tc, args.path)
     names = list(sizes)
     pretty = dict(zip(names, demangle(tc, names)))
 
     if args.chain:
-        print("\ncall chain, M0 process stack is %d bytes\n" % M0_STACK_BYTES)
+        print("\ncall chain, M0 process stack is %d bytes\n" % stack_bytes)
         total = 0
         for want in args.chain:
             hit = None
@@ -186,11 +190,11 @@ def main():
                 continue
             total += sizes[hit]
             print("  %6d  %s" % (sizes[hit], pretty[hit][:96]))
-        pct = 100.0 * total / M0_STACK_BYTES
+        pct = 100.0 * total / stack_bytes
         print("  " + "-" * 60)
-        print("  %6d  total   (%.0f%% of the 4 kB stack, %d bytes free)"
-              % (total, pct, M0_STACK_BYTES - total))
-        if total > M0_STACK_BYTES:
+        print("  %6d  total   (%.0f%% of the stack, %d bytes free)"
+              % (total, pct, stack_bytes - total))
+        if total > stack_bytes:
             print("\n  OVERFLOWS - this chain cannot fit.")
         elif pct > 75:
             print("\n  Tight. Anything the callees add on top may fault.")
@@ -206,7 +210,7 @@ def main():
 
     print("\n%6s  %s" % ("bytes", "function"))
     for v, n in rows:
-        flag = "  <-- over half the stack" if v > M0_STACK_BYTES // 2 else ""
+        flag = "  <-- over half the stack" if v > stack_bytes // 2 else ""
         print("%6d  %s%s" % (v, n[:100], flag))
 
 

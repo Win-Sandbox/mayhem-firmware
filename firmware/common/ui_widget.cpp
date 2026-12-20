@@ -24,6 +24,7 @@
 
 #include "ui_widget.hpp"
 #include "ui_painter.hpp"
+#include "bitmap.hpp"
 #include "portapack.hpp"
 
 #include <cstdint>
@@ -280,7 +281,10 @@ Size Widget::size() const {
 }
 
 Rect Widget::screen_rect() const {
-    return parent() ? (parent_rect() + parent()->screen_pos()) : parent_rect();
+    Point pos = _parent_rect.location();
+    for (auto* p = parent_; p; p = p->parent_)
+        pos += p->_parent_rect.location();
+    return {pos, _parent_rect.size()};
 }
 
 Rect Widget::parent_rect() const {
@@ -742,7 +746,14 @@ void Labels::getWidgetName(std::string& result) {
 
 /* LiveDateTime **********************************************************/
 
+void LiveDateTime::on_show() {
+    first_changed_ = 0;
+    text.clear();
+    set_dirty();
+}
+
 void LiveDateTime::on_tick_second() {
+    if (!drawn() || hide_clock) return;
     rtc_time::now(datetime);
     // The seconds placeholder counts down two steps per tick (here and in format_clock()).
     if (!hide_clock && seconds_enabled && init_delay > 0) init_delay--;
@@ -751,6 +762,12 @@ void LiveDateTime::on_tick_second() {
     const size_t length = format_clock(buf, datetime, hide_clock, date_enabled, seconds_enabled, init_delay);
     if (std::string_view{buf, length} == std::string_view{text}) return;
 
+    // Coalesced ticks, layout changes and theme updates need a full repaint.
+    first_changed_ = 0;
+    if (!dirty() && length == text.size()) {
+        while (first_changed_ < length && text[first_changed_] == buf[first_changed_])
+            ++first_changed_;
+    }
     text.assign(buf, length);
     set_dirty();
 }
@@ -771,31 +788,43 @@ void LiveDateTime::paint(Painter& painter) {
     const auto rect = screen_rect();
     const Style& s = style();
 
-    // Before the first tick the text is still empty: format it once on the stack.
-    char buf[32];
-    std::string_view shown{text};
-    if (text.empty()) {
+    if (text.empty() && !hide_clock) {
+        char buf[32];
         rtc_time::now(datetime);
-        shown = std::string_view{buf, format_clock(buf, datetime, hide_clock, date_enabled, seconds_enabled, init_delay)};
+        text.assign(buf, format_clock(buf, datetime, hide_clock, date_enabled, seconds_enabled, init_delay));
     }
 
-    painter.fill_rectangle_except(rect, printed_rect(rect.location(), s.font, shown), s.background);
-
-    painter.draw_string(
-        rect.location(),
-        s,
-        shown);
+    // Painter keeps the parent dirty until all children have painted. A
+    // parent repaint clears our old digits, even during an ordinary tick.
+    const auto start = parent() && !parent()->dirty() ? first_changed_ : 0;
+    first_changed_ = 0;
+    if (!start)
+        painter.fill_rectangle_except(rect, printed_rect(rect.location(), s.font, text), s.background);
+    painter.draw_string({rect.left() + start * s.font.char_width(), rect.top()}, s, std::string_view{text}.substr(start));
 }
+
 void LiveDateTime::set_hide_clock(bool new_value) {
-    this->hide_clock = new_value;
+    if (hide_clock == new_value) return;
+    hide_clock = new_value;
+    first_changed_ = 0;
+    text.clear();
+    set_dirty();
 }
 
 void LiveDateTime::set_date_enabled(bool new_value) {
-    this->date_enabled = new_value;
+    if (date_enabled == new_value) return;
+    date_enabled = new_value;
+    first_changed_ = 0;
+    text.clear();
+    set_dirty();
 }
 
 void LiveDateTime::set_seconds_enabled(bool new_value) {
-    this->seconds_enabled = new_value;
+    if (seconds_enabled == new_value) return;
+    seconds_enabled = new_value;
+    first_changed_ = 0;
+    text.clear();
+    set_dirty();
 }
 
 /* BigFrequency **********************************************************/
@@ -1155,7 +1184,14 @@ void Checkbox::paint(Painter& painter) {
     painter.draw_frame({x, y, box, box}, focused ? chrome.accent : chrome.border);
     if (value_) {
         painter.draw_frame(inside, s.background);
-        painter.fill_rectangle({x + 2, y + 2, box - 4, box - 4}, chrome.ok);
+        const bool amber = Theme::id() == Theme::NextorixAmber;
+        painter.fill_rectangle({x + 2, y + 2, box - 4, box - 4}, amber ? chrome.accent : chrome.ok);
+        if (amber) {
+            const int mid = box / 2;
+            // A tick remains legible without relying on color alone.
+            for (int i = -4; i <= 4; ++i)
+                painter.draw_vline({x + mid + i, y + mid + 2 - std::abs(i + 1)}, 2, chrome.canvas);
+        }
     } else {
         painter.fill_rectangle(inside, s.background);
     }
@@ -1471,7 +1507,12 @@ NewButton::NewButton(
     Rect parent_rect,
     std::string text,
     const Bitmap* bitmap)
-    : NewButton{parent_rect, text, bitmap, Theme::getInstance()->fg_darkcyan->foreground} {}
+    : NewButton{parent_rect,
+                text,
+                bitmap,
+                (Theme::id() == Theme::NextorixAmber)
+                    ? Theme::chrome().text
+                    : Theme::getInstance()->fg_darkcyan->foreground} {}
 
 NewButton::NewButton(
     Rect parent_rect,
@@ -1718,11 +1759,13 @@ void Image::set_bitmap(const Bitmap* bitmap) {
 }
 
 void Image::set_foreground(const Color color) {
+    if (foreground_.v == color.v) return;
     foreground_ = color;
     set_dirty();
 }
 
 void Image::set_background(const Color color) {
+    if (background_.v == color.v) return;
     background_ = color;
     set_dirty();
 }
@@ -2419,13 +2462,13 @@ void BatteryIcon::getWidgetName(std::string& result) {
 }
 
 void BatteryIcon::set_battery(uint8_t valid_mask, uint8_t percentage, bool charge, bool batt_changed) {
+    if (!(valid_mask & battery::BatteryManagement::BATT_VALID_VOLTAGE)) percentage = 102;
     if (charge == charge_ && percent_ == percentage && valid_ == valid_mask && batt_changed == batt_changed_) return;
     percent_ = percentage;
     charge_ = charge;
     valid_ = valid_mask;
     batt_changed_ = batt_changed;
 
-    if ((valid_mask & battery::BatteryManagement::BATT_VALID_VOLTAGE) != battery::BatteryManagement::BATT_VALID_VOLTAGE) percent_ = 102;  // to indicate error
     set_dirty();
 }
 
@@ -2449,26 +2492,20 @@ bool BatteryIcon::on_touch(TouchEvent event) {
     return false;
 }
 void BatteryIcon::paint(Painter& painter) {
-    const ui::Rect rect = screen_rect();  // 10, 1 * 16
+    const ui::Rect rect = screen_rect();
     const auto& chrome = Theme::chrome();
     const bool focused = has_focus() || highlighted();
     // Title-bar fill.
     const Color bg = focused ? chrome.elevated : chrome.surface;
-    painter.fill_rectangle(rect, bg);  // clear
     ui::Color battColor = charge_ ? chrome.ok : (focused ? chrome.accent_bright : chrome.text);
     if (batt_changed_) battColor = chrome.accent;
-    // batt body:
-    painter.draw_vline({rect.left() + 1, rect.top() + 2}, rect.height() - 4, battColor);
-    painter.draw_vline({rect.right() - 2, rect.top() + 2}, rect.height() - 4, battColor);
-    painter.draw_hline({rect.left() + 1, rect.top() + 2}, rect.width() - 2, battColor);
-    painter.draw_hline({rect.left() + 1, rect.bottom() - 2}, rect.width() - 2, battColor);
-    // batt cap (top two rows of the widget):
-    painter.fill_rectangle({rect.left() + 3, rect.top(), rect.width() - 6, 2}, battColor);
+    // The Settings preview and live meter share one 16x16 outline.
+    painter.draw_bitmap(rect.location(), bitmap_icon_batt_icon, battColor, bg);
     if (percent_ > 100) {  // error / unk
-        painter.draw_string({rect.left() + 2, rect.top() + 3}, font::fixed_5x8, focused ? chrome.accent_bright : chrome.text, bg, "?");
+        painter.draw_string({rect.left() + 6, rect.top() + 4}, font::fixed_5x8, focused ? chrome.accent_bright : chrome.text, bg, "?");
         return;
     }
-    const int ppx = (rect.bottom() - 3) - (rect.top() + 2);  // 11px max height to draw bars
+    constexpr int ppx = 9;
     const int ptd = (percent_ * ppx * 2 + 100) / 200;        // pixels to draw, rounded half up
 
     if (!charge_) {
@@ -2482,7 +2519,7 @@ void BatteryIcon::paint(Painter& painter) {
     if (batt_changed_) battColor = chrome.accent;
     // fill the bars, bottom up
     if (ptd > 0) {
-        painter.fill_rectangle({rect.left() + 2, rect.top() + 3 + ppx - ptd, rect.width() - 4, ptd}, battColor);
+        painter.fill_rectangle({rect.left() + 5, rect.top() + 13 - ptd, 6, ptd}, battColor);
     }
 }
 
@@ -2497,34 +2534,27 @@ BatteryTextField::BatteryTextField(Rect parent_rect, uint8_t percent)
 void BatteryTextField::paint(Painter& painter) {
     const auto& chrome = Theme::chrome();
     const bool focused = has_focus() || highlighted();
-    // Title-bar fill.
     const Color bg = focused ? chrome.elevated : chrome.surface;
-    const Color fg = focused ? chrome.accent_bright : chrome.text;
-    const ui::Rect rect = screen_rect();  // 2 * 8, 1 * 16
-    const Font& small_font = font::fixed_5x8;
-    const int line_height = small_font.line_height();
-
-    char digits[3];
-    std::string_view txt_batt{"UNK"};
+    const Color fg = batt_changed_ ? chrome.accent : charge_      ? chrome.ok
+                                                 : percent_ <= 15 ? chrome.alert
+                                                 : focused        ? chrome.accent_bright
+                                                                  : chrome.text;
+    const auto rect = screen_rect();
+    char digits[5];
+    char* end = digits;
+    if (batt_changed_ || charge_) *end++ = batt_changed_ ? '!' : '+';
     if (percent_ <= 100) {
-        const auto* end = put_dec(digits, percent_, 1);
-        txt_batt = std::string_view{digits, static_cast<size_t>(end - digits)};
+        end = put_dec(end, percent_, 1);
+        *end++ = '%';
+    } else {
+        *end++ = '-';
+        *end++ = '-';
     }
-    int xdelta = 0;
-    if (txt_batt.length() == 1)
-        xdelta = 5;
-    else if (txt_batt.length() == 2)
-        xdelta = 2;
-    std::string_view post{" %"};
-    if (charge_) post = "+%";
-    if (batt_changed_) post = "!%";
-
-    const Point top_pos{rect.left() + xdelta, rect.top()};
-    const Point bottom_pos{rect.left(), rect.top() + line_height};
-    painter.fill_rectangle_except({rect.left(), rect.top(), rect.width(), line_height}, printed_rect(top_pos, small_font, txt_batt), bg);
-    painter.fill_rectangle_except({rect.left(), rect.top() + line_height, rect.width(), rect.height() - line_height}, printed_rect(bottom_pos, small_font, post), bg);
-    painter.draw_string(top_pos, small_font, fg, bg, txt_batt);
-    painter.draw_string(bottom_pos, small_font, fg, bg, post);
+    const std::string_view value{digits, static_cast<size_t>(end - digits)};
+    const auto& face = font::fixed_5x8;
+    const Point pos{rect.center().x() - static_cast<int>(value.size()) * face.char_width() / 2, rect.top() + 4};
+    painter.fill_rectangle_except(rect, printed_rect(pos, face, value), bg);
+    painter.draw_string(pos, face, fg, bg, value);
 }
 
 void BatteryTextField::getAccessibilityText(std::string& result) {
@@ -2535,12 +2565,12 @@ void BatteryTextField::getWidgetName(std::string& result) {
 }
 
 void BatteryTextField::set_battery(uint8_t valid_mask, uint8_t percentage, bool charge, bool batt_changed) {
+    if (!(valid_mask & battery::BatteryManagement::BATT_VALID_VOLTAGE)) percentage = 102;
     if (charge == charge_ && percent_ == percentage && valid_ == valid_mask && batt_changed == batt_changed_) return;
     charge_ = charge;
     percent_ = percentage;
     valid_ = valid_mask;
     batt_changed_ = batt_changed;
-    if ((valid_mask & battery::BatteryManagement::BATT_VALID_VOLTAGE) != battery::BatteryManagement::BATT_VALID_VOLTAGE) percent_ = 102;  // to indicate error
     set_dirty();
 }
 

@@ -136,6 +136,7 @@ class ReceiverModel {
 
     void set_hidden_offset(rf::Frequency offset);
 
+    bool is_enabled() const { return enabled_; }
     void enable();
     void disable();
 

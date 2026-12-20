@@ -455,28 +455,26 @@ void EventDispatcher::handle_shell() {
     }
 }
 
-ui::Widget* EventDispatcher::touch_widget(ui::Widget* const w, ui::TouchEvent event) {
+bool EventDispatcher::touch_widget(ui::Widget* const w, ui::TouchEvent event) {
     if (!w->hidden()) {
         // To achieve reverse depth ordering (last object drawn is
         // considered "top"), descend first.
         auto& children = w->children();
         for (auto it = children.rbegin(); it != children.rend(); ++it) {  // reverse, bc the lastly added will be "top" if overlaps
             const auto& child = *it;
-            const auto touched_widget = touch_widget(child, event);
-            if (touched_widget) {
-                return touched_widget;
-            }
+            if (touch_widget(child, event)) return true;
         }
 
         const auto r = w->screen_rect();
         if (r.contains(event.point)) {
-            if (w->on_touch(event)) {
-                // This widget responded. Return it up the call stack.
-                return w;
-            }
+            // Start can synchronously remove the target or its parent. In that
+            // case stop hit testing without resuming invalid child iterators.
+            captured_widget = w;
+            if (w->on_touch(event) || !captured_widget) return true;
+            captured_widget = nullptr;
         }
     }
-    return nullptr;
+    return false;
 }
 
 void EventDispatcher::emulateTouch(ui::TouchEvent event) {
@@ -504,9 +502,6 @@ void EventDispatcher::on_keyboard_event(ui::KeyboardEvent event) {
 }
 
 void EventDispatcher::on_touch_event(ui::TouchEvent event) {
-    /* TODO: Capture widget receiving the Start event, send Move and
-     * End events to the same widget.
-     */
     /* Capture Start widget.
      * If touch is over Start widget at Move event, then the widget
      * should be highlighted. If the touch is not over the Start
@@ -516,7 +511,8 @@ void EventDispatcher::on_touch_event(ui::TouchEvent event) {
      */
     if (event.type == ui::TouchEvent::Type::Start) {
         // Hit testing already delivers Start, which may open or close a view.
-        captured_widget = touch_widget(this->top_widget, event);
+        captured_widget = nullptr;
+        touch_widget(this->top_widget, event);
         return;
     }
 

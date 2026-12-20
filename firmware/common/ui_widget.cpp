@@ -32,6 +32,7 @@
 
 #include "chprintf.h"
 #include "irq_controls.hpp"
+#include "i2cdevmanager.hpp"
 #include "string_format.hpp"
 #include "usb_serial_device_to_host.h"
 #include "rtc_time.hpp"
@@ -301,6 +302,16 @@ void Widget::set_parent(Widget* const widget) {
     }
 
     if (parent_ && !widget) {
+        // A key press, timeout or Start handler can dismiss a view mid-touch.
+        // Walk the capture chain while all parent links are still intact.
+        if (auto* dispatcher = i2cdev::I2CDevManager::get_event_dispatcher()) {
+            for (auto* target = dispatcher->captured_widget; target; target = target->parent()) {
+                if (target == this) {
+                    dispatcher->captured_widget = nullptr;
+                    break;
+                }
+            }
+        }
         // We have a parent, but are losing it. Update drawn status.
         dirty_overlapping_children_in_rect(screen_rect());
         drawn(false);

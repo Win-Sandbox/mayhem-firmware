@@ -1,6 +1,5 @@
 #include "ui_notifications.hpp"
 
-#include "i2cdevmanager.hpp"
 #include "ui_navigation.hpp"
 
 extern ui::SystemView* system_view_ptr;
@@ -101,10 +100,7 @@ void NotificationView::on_tick_second() {
 
 void NotificationView::erase_notification(size_t index) {
     auto* entry = notification_views_[index].get();
-    auto* dispatcher = i2cdev::I2CDevManager::get_event_dispatcher();
     for (auto* child : entry->children()) {
-        if (dispatcher && dispatcher->captured_widget == child)
-            dispatcher->captured_widget = nullptr;
         if (child->has_focus()) {
             child->blur();
             nav_.focus();

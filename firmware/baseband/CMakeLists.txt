@@ -954,11 +954,13 @@ DeclareTargets(PWMB wmbus_rx)
 
 ### VDL2 Rx
 
+set(MODE_FLAGS "-Os -falign-functions=2 -fmerge-all-constants")
 set(MODE_CPPSRC
 	proc_vdl2.cpp
 	vdl2_decoder.cpp
 )
 DeclareTargets(PVDL vdl2_rx)
+set(MODE_FLAGS "-O3")
 
 ### Sub-GHz chat Rx
 
@@ -994,10 +996,12 @@ DeclareTargets(PUAT uat_rx)
 
 ### SELCAL RX
 
+set(MODE_FLAGS "-Os -falign-functions=2 -fmerge-all-constants")
 set(MODE_CPPSRC
 	proc_selcal_rx.cpp
 )
 DeclareTargets(PSCL selcal_rx)
+set(MODE_FLAGS "-O3")
 
 
 set(MODE_CPPSRC

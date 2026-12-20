@@ -26,7 +26,6 @@
 #include "event_m4.hpp"
 
 #include <cstdint>
-#include <cstring>
 
 void ADSBTXProcessor::execute(const buffer_c8_t& buffer) {
     // This is called at 4M/2048 = 1953Hz
@@ -36,7 +35,9 @@ void ADSBTXProcessor::execute(const buffer_c8_t& buffer) {
     // Or ./dump1090 --freq 434000000 --gain 20 --interactive --net --net-http-port 8080 --net-beast
 
     if (!configured) {
-        std::memset(buffer.p, 0, buffer.count * sizeof(complex8_t));
+        for (size_t i = 0; i < buffer.count; i++) {
+            buffer.p[i] = {0, 0};
+        }
         return;
     }
 

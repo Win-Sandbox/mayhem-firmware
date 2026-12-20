@@ -46,20 +46,8 @@ struct image_tag_t {
         : c{c0, c1, c2, c3} {
     }
 
-    image_tag_t(const image_tag_t& other) {
-        c[0] = other.c[0];
-        c[1] = other.c[1];
-        c[2] = other.c[2];
-        c[3] = other.c[3];
-    }
-
-    image_tag_t& operator=(const image_tag_t& other) {
-        c[0] = other.c[0];
-        c[1] = other.c[1];
-        c[2] = other.c[2];
-        c[3] = other.c[3];
-        return *this;
-    }
+    constexpr image_tag_t(const image_tag_t& other) = default;
+    constexpr image_tag_t& operator=(const image_tag_t& other) = default;
 
     bool operator==(const image_tag_t& other) const {
         return (c[0] == other.c[0]) && (c[1] == other.c[1]) && (c[2] == other.c[2]) && (c[3] == other.c[3]);

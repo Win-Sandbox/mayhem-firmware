@@ -81,7 +81,7 @@ static inline float atan_unit_minimax(const float z) {
     return z * (0.99996480f + z2 * (-0.33154462f + z2 * (0.18446356f + z2 * (-0.09075202f + z2 * 0.02328601f))));
 }
 
-static inline float angle_precise(const complex32_t t) {
+static float angle_precise(const complex32_t t) {
     // Full 4-quadrant atan2 approximation over [-pi, +pi] using a single vdiv.f32
     // and FMA polynomial (~98.8 dB WFM SINAD, exact 0 at (0,0), continuous across octants).
     const float re = static_cast<float>(t.real());
